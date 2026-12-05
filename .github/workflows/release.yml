@@ -1,0 +1,47 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag đã tồn tại cần phát hành (vd v0.0.1)"
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: test
+        working-directory: app
+        run: go test ./...
+      - name: build windows
+        working-directory: app
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../out
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o ../out/XSystemInfo.exe .
+          cd ../out && sha256sum XSystemInfo.exe > SHA256SUMS.txt
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/XSystemInfo.exe out/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" out/XSystemInfo.exe out/SHA256SUMS.txt \
+              --verify-tag --title "$TAG" --generate-notes --prerelease
+          fi
