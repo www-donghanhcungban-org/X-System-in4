@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "site-cms-ts",
+  "title": "Site giới thiệu + tin tức — Astro tĩnh + Decap CMS (git, OAuth GitHub tự host)",
+  "owner": "chủ dự án",
+  "support_until": "2027-03-02",
+  "compat": {
+    "node": ">=24.11.0 <25",
+    "pnpm": "12.16.1",
+    "os": ["linux"],
+    "hosts": ["claude-code"],
+    "git_host": "github"
+  },
+  "profiles": ["static-site", "web-app"],
+  "controls": [
+    "UX-VISUAL-001",
+    "UX-VISUAL-003",
+    "FE-RENDER-010",
+    "FE-RENDER-019",
+    "FE-RENDER-020",
+    "SEC-WEB-007",
+    "BE-AUTH-013"
+  ],
+  "xt_yaml": {
+    "dev": "pnpm dev",
+    "lint": "pnpm lint",
+    "typecheck": "pnpm typecheck",
+    "test": "pnpm test",
+    "build": "pnpm build",
+    "format": "pnpm format",
+    "format_file": "pnpm exec biome format --write {}",
+    "install": "pnpm install --frozen-lockfile",
+    "setup": "pnpm install --frozen-lockfile"
+  }
+}
