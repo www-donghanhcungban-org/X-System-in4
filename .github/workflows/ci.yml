@@ -1,21 +1,32 @@
-name: ci
+name: CI
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch: {}
 permissions:
   contents: read
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: app/go.mod
           cache-dependency-path: app/go.sum
       - name: vet
         working-directory: app
+        run: go vet ./...
+      - name: vet windows
+        working-directory: app
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
         run: go vet ./...
       - name: test
         working-directory: app

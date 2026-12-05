@@ -9,19 +9,24 @@ on:
         required: true
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/setup-go@v5
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          cache: false
       - name: test
         working-directory: app
         run: go test ./...
@@ -42,6 +47,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" out/XSystemInfo.exe out/SHA256SUMS.txt --clobber
           else
+            case "$TAG" in
+              *-*) PRE="--prerelease" ;;
+              *) PRE="" ;;
+            esac
             gh release create "$TAG" out/XSystemInfo.exe out/SHA256SUMS.txt \
-              --verify-tag --title "$TAG" --generate-notes --prerelease
+              --verify-tag --title "$TAG" --generate-notes $PRE
           fi
