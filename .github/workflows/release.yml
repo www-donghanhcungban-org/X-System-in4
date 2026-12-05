@@ -1,0 +1,73 @@
+name: Release
+
+# Tự động dựng XSystemInfo.exe và tạo GitHub Release khi đẩy tag dạng v*.*.* (vd v0.0.1).
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag cần phát hành lại (vd v0.0.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Kiểm tra tag khớp phiên bản trong Cargo.toml
+        shell: bash
+        run: |
+          ver=$(grep -m1 '^version' app/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "v$ver" != "$TAG" ]; then
+            echo "Tag $TAG không khớp version $ver trong app/Cargo.toml" >&2
+            exit 1
+          fi
+
+      - name: Cài Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
+
+      - name: Build
+        working-directory: app
+        run: cargo build --release --locked
+
+      - name: Đóng gói
+        shell: bash
+        run: |
+          mkdir -p out
+          cp app/target/release/xsysteminfo.exe out/XSystemInfo.exe
+          (cd out && sha256sum XSystemInfo.exe > XSystemInfo.exe.sha256)
+          cat out/XSystemInfo.exe.sha256
+
+      - name: Tạo (hoặc cập nhật) Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="X System Info ${TAG#v} — Rust thuần, egui (không Electron, không WebView2). Cửa sổ không viền, tự thích ứng mọi kích thước; chuột phải để mở menu. Tải XSystemInfo.exe (Windows 64-bit, không cần cài)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/XSystemInfo.exe out/XSystemInfo.exe.sha256 --clobber
+          else
+            gh release create "$TAG" out/XSystemInfo.exe out/XSystemInfo.exe.sha256 \
+              --title "X System Info ${TAG#v}" --notes "$notes" --verify-tag
+          fi
