@@ -317,6 +317,9 @@ func main() {
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(ln)
 
+	if runNative(url) {
+		return
+	}
 	cmd, ok := openWindow(url)
 	if !ok {
 		fmt.Println("Mở trình duyệt tại:", url)

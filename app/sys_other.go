@@ -40,3 +40,5 @@ func openWindow(url string) (*exec.Cmd, bool) {
 	}
 	return nil, false
 }
+
+func runNative(url string) bool { return false }

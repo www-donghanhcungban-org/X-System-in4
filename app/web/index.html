@@ -76,6 +76,23 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 .tile canvas{position:relative;display:block;width:100%;height:38px;margin-top:8px}
 footer{font-size:11.5px;color:var(--mut);text-align:center;opacity:.7}
 @media(max-width:900px){main{grid-template-columns:1fr;overflow:auto}body{overflow:auto}.app{height:auto;min-height:100vh}.chartCard{min-height:420px}}
+
+/* ===== Nút cửa sổ + chế độ thu gọn ===== */
+.wb{display:none;gap:6px;margin-left:6px;-webkit-app-region:no-drag}
+.native .wb{display:flex}
+.wb button{width:34px;height:34px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--txt);cursor:pointer;font-size:14px;display:grid;place-items:center;transition:background .15s}
+.wb button:hover{background:rgba(255,255,255,.14)}
+.wb button.x:hover{background:#e5484d}
+.wb button.on{background:color-mix(in srgb,var(--cpu) 30%,transparent);border-color:var(--cpu)}
+.native header{cursor:default}
+@media(max-height:360px){body{overflow:hidden}.app{height:auto;min-height:0;padding:12px 16px 14px;gap:12px}main,footer,.chip,.ttl p{display:none}.tiles{overflow:hidden}}
+body.compact{overflow:hidden}
+body.compact .app{height:auto;min-height:0;padding:12px 16px 14px;gap:12px}
+body.compact main,body.compact footer,body.compact .chip,body.compact .ttl p{display:none}
+body.compact .tiles{overflow:hidden}
+body.compact .tile{cursor:default}
+body.compact .tile.on{border-color:var(--line);background:var(--panel);box-shadow:none}
+body.compact .ttl h1{font-size:15px}body.compact .logo{width:34px;height:34px}
 </style>
 </head>
 <body>
@@ -86,6 +103,13 @@ footer{font-size:11.5px;color:var(--mut);text-align:center;opacity:.7}
     <div class="spacer"></div>
     <div class="chip"><span class="dot"></span>Thời gian chạy <b id="uptime">—</b></div>
     <div class="chip"><b id="clock">—</b></div>
+    <div class="wb">
+      <button id="bTop" title="Luôn ở trên cùng">📌</button>
+      <button id="bCmp" title="Thu gọn / mở rộng">▭</button>
+      <button id="bMin" title="Thu nhỏ xuống thanh tác vụ">—</button>
+      <button id="bMax" title="Phóng to / khôi phục">☐</button>
+      <button id="bX" class="x" title="Đóng">✕</button>
+    </div>
   </header>
 
   <main>
@@ -227,6 +251,25 @@ function topbar(){
 $('clock').textContent=new Date().toLocaleTimeString('vi-VN');
 setInterval(()=>$('clock').textContent=new Date().toLocaleTimeString('vi-VN'),1000);
 
+
+// ===== Điều khiển cửa sổ (chỉ khi chạy trong cửa sổ riêng của phần mềm) =====
+if(window.winDrag){
+  document.body.classList.add('native');
+  const hd=document.querySelector('header');
+  hd.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('.wb'))winDrag()});
+  hd.addEventListener('dblclick',e=>{if(!e.target.closest('.wb'))winMax()});
+  let top=false,cmp=false;
+  $('bMin').onclick=()=>winMin();$('bMax').onclick=()=>winMax();$('bX').onclick=()=>winClose();
+  $('bTop').onclick=()=>{top=!top;winTop(top);$('bTop').classList.toggle('on',top)};
+  $('bCmp').onclick=()=>{
+    cmp=!cmp;document.body.classList.toggle('compact',cmp);$('bCmp').classList.toggle('on',cmp);
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const h=Math.ceil((document.querySelector('.app').offsetHeight+4)*(devicePixelRatio||1));
+      winCompact(cmp,h);setTimeout(()=>{tilesUpd();if(!cmp)render()},150);
+    }));
+  };
+}
+// tự thu gọn khi người dùng kéo cửa sổ thấp
 let first=true;
 async function tick(){
   try{
