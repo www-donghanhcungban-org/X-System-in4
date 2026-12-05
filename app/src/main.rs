@@ -25,8 +25,8 @@ const SYS: Color32 = Color32::from_rgb(251, 146, 60);
 const DISK_W: Color32 = Color32::from_rgb(96, 165, 250);
 const NET_UP: Color32 = Color32::from_rgb(251, 113, 133);
 
-fn panel() -> Color32 { Color32::from_white_alpha(12) }
-fn line() -> Color32 { Color32::from_white_alpha(24) }
+fn panel() -> Color32 { Color32::from_white_alpha(14) }
+fn line() -> Color32 { Color32::TRANSPARENT }
 fn a(c: Color32, al: u8) -> Color32 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), al) }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -190,190 +190,273 @@ fn stat(ui: &mut Ui, l: &str, v: &str) {
     });
 }
 
+// ---- vẽ chữ tự co theo bề rộng ----
+fn fit_text(p: &egui::Painter, pos: Pos2, anchor: Align2, text: &str, size: f32, color: Color32, max_w: f32) {
+    let mut sz = size;
+    for _ in 0..8 {
+        let g = p.layout_no_wrap(text.to_string(), FontId::proportional(sz), color);
+        if g.size().x <= max_w || sz <= 7.0 { break; }
+        sz = (sz * 0.88).max(7.0);
+    }
+    p.text(pos, anchor, text, FontId::proportional(sz), color);
+}
+
+/// Vẽ một ô thông tin; nội dung thích ứng theo kích thước ô (từ rất nhỏ đến lớn).
+fn draw_tile(ui: &mut Ui, r: Rect, t: Tab, name: &str, c: Color32, s: &sys::Sample, h: &Hist, on: bool) -> egui::Response {
+    let resp = ui.interact(r, ui.id().with(("tile", name)), Sense::click_and_drag());
+    let (w, hh) = (r.width(), r.height());
+    let rad = (hh * 0.15).clamp(3.0, 18.0) as u8;
+    let bg = if on { a(c, 32) } else if resp.hovered() { Color32::from_white_alpha(20) } else { panel() };
+    let p = ui.painter().with_clip_rect(r);
+    p.rect(r, rad, bg, Stroke::new(1.0_f32, line()), StrokeKind::Inside);
+    let (v, d) = tile_text(t, s);
+    let pad = (hh * 0.12).clamp(3.0, 14.0);
+    let iw = (w - pad * 2.0).max(8.0);
+    if hh >= 96.0 {
+        // đầy đủ: tên, giá trị, mô tả, biểu đồ nhỏ
+        let k = (hh / 118.0).clamp(0.8, 1.6);
+        p.rect_filled(Rect::from_min_size(r.min + vec2(pad, pad + 3.0 * k), vec2(9.0 * k, 9.0 * k)), 3, c);
+        fit_text(&p, r.min + vec2(pad + 16.0 * k, pad + 7.0 * k), Align2::LEFT_CENTER, name, 12.5 * k, MUT, iw - 16.0 * k);
+        fit_text(&p, r.min + vec2(pad, pad + 31.0 * k), Align2::LEFT_CENTER, &v, 22.0 * k, TXT, iw);
+        fit_text(&p, r.min + vec2(pad, pad + 53.0 * k), Align2::LEFT_CENTER, &d, 11.5 * k, MUT, iw);
+        let sp = Rect::from_min_max(pos2(r.left() + pad, r.bottom() - pad - 26.0 * k), pos2(r.right() - pad, r.bottom() - pad));
+        chart(ui, sp, &tile_series(t, h), tile_max(t), false, 1.6);
+    } else if hh >= 54.0 {
+        // vừa: tên + giá trị (+ mô tả nếu đủ rộng)
+        p.rect_filled(Rect::from_min_size(r.min + vec2(pad, pad + 1.0), vec2(8.0, 8.0)), 2, c);
+        fit_text(&p, r.min + vec2(pad + 14.0, pad + 5.0), Align2::LEFT_CENTER, name, 11.5, MUT, iw - 14.0);
+        fit_text(&p, r.min + vec2(pad, hh * 0.55), Align2::LEFT_CENTER, &v, (hh * 0.30).clamp(12.0, 22.0), TXT, iw);
+        if w >= 130.0 && hh >= 70.0 { fit_text(&p, r.min + vec2(pad, hh - pad - 5.0), Align2::LEFT_CENTER, &d, 10.5, MUT, iw); }
+    } else if hh >= 26.0 && w >= 110.0 {
+        // mỏng: một dòng "● Tên ........ giá trị"
+        let cy = r.center().y;
+        p.rect_filled(Rect::from_center_size(pos2(r.left() + pad + 4.0, cy), vec2(8.0, 8.0)), 2, c);
+        let half = iw * 0.45;
+        fit_text(&p, pos2(r.left() + pad + 14.0, cy), Align2::LEFT_CENTER, name, (hh * 0.42).clamp(9.0, 13.0), MUT, half - 14.0);
+        fit_text(&p, pos2(r.right() - pad, cy), Align2::RIGHT_CENTER, &v, (hh * 0.5).clamp(9.0, 16.0), TXT, iw - half);
+    } else {
+        // siêu nhỏ: chỉ chấm màu + giá trị
+        let cy = r.center().y;
+        p.rect_filled(Rect::from_center_size(pos2(r.left() + 4.0, cy), vec2(4.0, (hh * 0.5).max(3.0))), 1, c);
+        fit_text(&p, pos2(r.left() + 9.0, cy), Align2::LEFT_CENTER, &v, (hh * 0.6).clamp(7.0, 14.0), TXT, (w - 11.0).max(6.0));
+    }
+    resp
+}
+
+/// Xếp 6 ô vào `area` — chọn số cột/hàng cho ô lớn nhất; `fixed_h` > 0 thì cao cố định.
+fn tile_grid(ui: &mut Ui, area: Rect, fixed_h: f32, sel: Option<Tab>, s: &sys::Sample, h: &Hist) -> Option<(Tab, egui::Response)> {
+    let gap = (area.width().min(area.height()) * 0.03).clamp(2.0, 12.0);
+    let n = TABS.len();
+    let mut best = (1usize, f32::MIN);
+    for cols in 1..=n {
+        let rows = (n + cols - 1) / cols;
+        let tw = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
+        let th = if fixed_h > 0.0 { fixed_h } else { (area.height() - gap * (rows as f32 - 1.0)) / rows as f32 };
+        if tw < 40.0 && cols > 1 { continue; }
+        // ưu tiên ô gần tỉ lệ 1.7:1 và đủ lớn
+        let score = tw.min(th * 1.7) - if th < 20.0 { 1000.0 } else { 0.0 };
+        if score > best.1 { best = (cols, score); }
+    }
+    let cols = if fixed_h > 0.0 { (((area.width() + 12.0) / (170.0 + 12.0)) as usize).clamp(1, 6) } else { best.0 };
+    let rows = (n + cols - 1) / cols;
+    let tw = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
+    let th = if fixed_h > 0.0 { fixed_h } else { (area.height() - gap * (rows as f32 - 1.0)) / rows as f32 };
+    let mut clicked = None;
+    for (i, (t, name, c)) in TABS.iter().enumerate() {
+        let (cx, cy) = ((i % cols) as f32, (i / cols) as f32);
+        let r = Rect::from_min_size(area.min + vec2(cx * (tw + gap), cy * (th + gap)), vec2(tw, th));
+        let resp = draw_tile(ui, r, *t, name, *c, s, h, sel == Some(*t));
+        if resp.clicked() { clicked = Some((*t, resp)); }
+        else if resp.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag); }
+    }
+    clicked
+}
+
+fn grid_height(w: f32) -> (usize, f32) {
+    let cols = (((w + 12.0) / (170.0 + 12.0)) as usize).clamp(1, 6);
+    let rows = (6 + cols - 1) / cols;
+    (rows, rows as f32 * 118.0 + (rows as f32 - 1.0) * 12.0)
+}
+
+fn chart_card(ui: &mut Ui, v: &View, s: &sys::Sample, hs: &Hist, sel: Tab, ac: Color32, min_h: f32, chart_h: Option<f32>) {
+    card(ui, |ui| {
+        ui.set_min_height(min_h);
+        ui.set_width(ui.available_width());
+        let narrow = ui.available_width() < 420.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(v.title).size(if narrow { 22.0 } else { 30.0 }).strong());
+                ui.label(RichText::new(&v.sub).size(13.0).color(MUT));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(&v.big).size(if narrow { 28.0 } else { 42.0 }).color(ac)));
+        });
+        ui.add_space(8.0);
+        let extra = if sel == Tab::Cpu { 120.0 } else { 34.0 };
+        let ch = chart_h.unwrap_or((ui.available_height() - extra).max(80.0));
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ch), Sense::hover());
+        ui.painter().rect(r, 14, Color32::from_black_alpha(70), Stroke::new(1.0_f32, line()), StrokeKind::Inside);
+        chart(ui, r.shrink(1.0), &v.series(hs, sel), v.max, true, 2.2);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (n, c) in &v.legend { ui.label(RichText::new("■").size(12.0).color(*c)); ui.label(RichText::new(*n).size(12.0).color(MUT)); ui.add_space(8.0); }
+            ui.label(RichText::new("90 giây gần nhất").size(12.0).color(MUT));
+        });
+        if sel == Tab::Cpu {
+            ui.add_space(8.0);
+            let n = s.live.cores.len().max(1);
+            let cw = 56.0;
+            let per = ((ui.available_width() / (cw + 6.0)) as usize).max(1);
+            for chunk in s.live.cores.chunks(per).take(((n + per - 1) / per).min(4)) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for c in chunk {
+                        let (r, _) = ui.allocate_exact_size(vec2(cw, 32.0), Sense::hover());
+                        let p = ui.painter();
+                        p.rect(r, 8, Color32::from_black_alpha(60), Stroke::new(1.0_f32, line()), StrokeKind::Inside);
+                        let fh = r.height() * (*c as f32 / 100.0).clamp(0.0, 1.0);
+                        p.rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.bottom() - fh), pos2(r.right() - 1.0, r.bottom() - 1.0)), 6, a(ac, 110));
+                        p.text(r.center(), Align2::CENTER_CENTER, format!("{:.0}%", c), FontId::proportional(11.0), TXT);
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        }
+    });
+}
+
+fn side_cards(ui: &mut Ui, v: &View, ac: Color32, fill_h: Option<f32>) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::Grid::new("st").num_columns(2).min_col_width((ui.available_width() - 20.0) / 2.0).spacing([20.0, 14.0]).show(ui, |ui| {
+            for (i, (l, val)) in v.stats.iter().enumerate() {
+                stat(ui, l, val);
+                if i % 2 == 1 { ui.end_row(); }
+            }
+        });
+    });
+    ui.add_space(16.0);
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if let Some(h) = fill_h { ui.set_min_height((h - 22.0).max(120.0)); }
+        ui.label(RichText::new(v.list_title.to_uppercase()).size(11.5).color(MUT));
+        ui.add_space(10.0);
+        for it in &v.list {
+            match it { Item::Row(l, r, p) => row(ui, l, r, *p, ac), Item::Kv(k, val) => kv(ui, k, val) }
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Act { Compact, Top, Min, Max, Close }
+
+/// Nền cửa sổ: kéo để di chuyển, nhấp đôi để phóng to, chuột phải mở menu.
+fn bg_actions(ctx: &egui::Context, ui: &mut Ui, compact: bool, top: bool) -> Option<Act> {
+    let resp = ui.interact(ui.max_rect(), ui.id().with("bg"), Sense::click_and_drag());
+    if resp.drag_started() { ctx.send_viewport_cmd(ViewportCommand::StartDrag); }
+    let mut act = resp.double_clicked().then_some(Act::Max);
+    resp.context_menu(|ui| {
+        if ui.button(if compact { "Mở rộng" } else { "Thu gọn (chỉ hiện ô thông tin)" }).clicked() { act = Some(Act::Compact); ui.close(); }
+        if ui.button(if top { "Bỏ ghim trên cùng" } else { "Luôn ở trên cùng" }).clicked() { act = Some(Act::Top); ui.close(); }
+        if ui.button("Thu nhỏ xuống thanh tác vụ").clicked() { act = Some(Act::Min); ui.close(); }
+        if ui.button("Phóng to / khôi phục").clicked() { act = Some(Act::Max); ui.close(); }
+        ui.separator();
+        if ui.button("Đóng").clicked() { act = Some(Act::Close); ui.close(); }
+    });
+    act
+}
+
+impl App {
+    fn apply(&mut self, ctx: &egui::Context, act: Option<Act>) {
+        let Some(a) = act else { return };
+        let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        match a {
+            Act::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Act::Min => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            Act::Max => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed)),
+            Act::Top => {
+                self.top = !self.top;
+                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+            }
+            Act::Compact => {
+                self.compact = !self.compact;
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                let sr = ctx.screen_rect();
+                if self.compact {
+                    self.saved_h = Some(sr.height());
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(sr.width(), 150.0)));
+                } else {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(sr.width(), self.saved_h.take().unwrap_or(820.0).max(500.0))));
+                }
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         self.ingest();
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
         handle_resize_edges(ctx);
 
-        let h_win = ctx.screen_rect().height();
-        let compact = self.compact || h_win < 330.0;
+        let sr = ctx.screen_rect();
+        let (w, h_win) = (sr.width(), sr.height());
+        let micro = h_win < 130.0 || w < 260.0;                       // chỉ còn số liệu
+        let tiles_only = self.compact || h_win < 330.0 || w < 430.0;  // chỉ còn hàng/lưới ô
+        let pad = if micro { 3.0 } else if w < 520.0 { 8.0 } else { 18.0 };
 
-        // ===== Thanh đầu (kéo được thay cho thanh tiêu đề) =====
-        egui::TopBottomPanel::top("hd").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(20, 12)))
-            .show(ctx, |ui| {
-                let r = ui.max_rect();
-                let resp = ui.interact(r, ui.id().with("drag"), Sense::click_and_drag());
-                if resp.drag_started() { ctx.send_viewport_cmd(ViewportCommand::StartDrag); }
-                if resp.double_clicked() {
-                    let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
-                }
-                ui.horizontal(|ui| {
-                    let (lr, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                    ui.painter().rect_filled(lr, 12, Color32::from_rgb(99, 130, 241));
-                    ui.painter().text(lr.center(), Align2::CENTER_CENTER, "X", FontId::proportional(21.0), Color32::WHITE);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("X System Info").size(18.0).strong());
-                        if !compact {
-                            if let Some(s) = &self.cur {
-                                ui.label(RichText::new(format!("{} · {} {} · {}", s.st.hostname, s.st.platform, s.st.version, s.st.cpu_model)).size(12.5).color(MUT));
-                            } else { ui.label(RichText::new("Đang tải thông tin…").size(12.5).color(MUT)); }
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let btn = |ui: &mut Ui, t: &str, on: bool, tip: &str| {
-                            let (r, rs) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-                            let bg = if on { a(CPU, 70) } else if rs.hovered() { Color32::from_white_alpha(36) } else { panel() };
-                            ui.painter().rect(r, 10, bg, Stroke::new(1.0_f32, if on { CPU } else { line() }), StrokeKind::Inside);
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, t, FontId::proportional(14.0), TXT);
-                            rs.on_hover_text(tip)
-                        };
-                        if btn(ui, "✕", false, "Đóng").clicked() { ctx.send_viewport_cmd(ViewportCommand::Close); }
-                        if btn(ui, "▢", false, "Phóng to / khôi phục").clicked() {
-                            let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
-                        }
-                        if btn(ui, "–", false, "Thu nhỏ xuống thanh tác vụ").clicked() { ctx.send_viewport_cmd(ViewportCommand::Minimized(true)); }
-                        if btn(ui, "▭", self.compact, "Thu gọn / mở rộng").clicked() {
-                            self.compact = !self.compact;
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-                            let w = ctx.screen_rect().width();
-                            if self.compact {
-                                self.saved_h = Some(ctx.screen_rect().height());
-                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w, 215.0)));
-                            } else {
-                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w, self.saved_h.take().unwrap_or(820.0).max(500.0))));
-                            }
-                        }
-                        if btn(ui, "📌", self.top, "Luôn ở trên cùng").clicked() {
-                            self.top = !self.top;
-                            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
-                        }
-                        if !compact {
-                            if let Some(s) = &self.cur {
-                                let chip = |ui: &mut Ui, t: String| {
-                                    egui::Frame::new().fill(panel()).stroke(Stroke::new(1.0_f32, line())).corner_radius(CornerRadius::same(20))
-                                        .inner_margin(egui::Margin::symmetric(14, 7))
-                                        .show(ui, |ui| ui.label(RichText::new(t).size(12.5).strong()));
-                                };
-                                chip(ui, format!("Chạy {}", ft(s.live.uptime)));
-                            }
-                        }
-                    });
-                });
+        let mut act: Option<Act> = None;
+        // ===== Chế độ chỉ có ô: lưới ô lấp đầy mọi kích thước =====
+        if tiles_only {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(pad as i8))).show(ctx, |ui| {
+                let Some(s) = &self.cur else { return };
+                let area = ui.available_rect_before_wrap();
+                act = act.or(bg_actions(ctx, ui, self.compact, self.top));
+                tile_grid(ui, area, 0.0, None, s, &self.h);
             });
+            self.apply(ctx, act);
+            return;
+        }
 
-        // ===== Các ô ngang phía dưới =====
-        egui::TopBottomPanel::bottom("tiles").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 20, right: 20, top: 6, bottom: 14 }))
+        // ===== Các ô ngang phía dưới (tự xuống hàng khi hẹp) =====
+        let (_, gh) = grid_height(w - pad * 2.0);
+        egui::TopBottomPanel::bottom("tiles").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: pad as i8, right: pad as i8, top: 6, bottom: 12 }))
             .show(ctx, |ui| {
                 let Some(s) = &self.cur else { return };
-                let gap = 12.0;
-                let w = ((ui.available_width() - gap * 5.0) / 6.0).max(170.0);
-                egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for (t, name, c) in TABS {
-                            let (r, resp) = ui.allocate_exact_size(vec2(w, if compact { 120.0 } else { 118.0 }), Sense::click());
-                            if resp.clicked() && !compact { self.sel = t; }
-                            let on = self.sel == t && !compact;
-                            let bg = if on { a(c, 32) } else if resp.hovered() && !compact { Color32::from_white_alpha(20) } else { panel() };
-                            ui.painter().rect(r, 18, bg, Stroke::new(1.0_f32, if on { c } else { line() }), StrokeKind::Inside);
-                            let (v, d) = tile_text(t, s);
-                            let p = ui.painter();
-                            p.rect_filled(Rect::from_min_size(r.min + vec2(14.0, 17.0), vec2(9.0, 9.0)), 3, c);
-                            p.text(r.min + vec2(30.0, 21.0), Align2::LEFT_CENTER, name, FontId::proportional(12.5), MUT);
-                            p.text(r.min + vec2(14.0, 46.0), Align2::LEFT_CENTER, v, FontId::proportional(22.0), TXT);
-                            p.text(r.min + vec2(14.0, 68.0), Align2::LEFT_CENTER, d, FontId::proportional(11.5), MUT);
-                            let sp = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 36.0), pos2(r.right() - 12.0, r.bottom() - 10.0));
-                            let ser = tile_series(t, &self.h);
-                            chart(ui, sp, &ser, tile_max(t), false, 1.6);
-                        }
-                    });
-                });
+                let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), gh), Sense::hover());
+                if let Some((t, _)) = tile_grid(ui, area, 118.0, Some(self.sel), s, &self.h) { self.sel = t; }
             });
 
-        // ===== Vùng chính =====
-        if compact { egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |_| {}); return; }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(20, 6))).show(ctx, |ui| {
+        // ===== Vùng chính: 2 cột khi rộng, xếp dọc có cuộn khi hẹp/thấp =====
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(pad as i8, 6))).show(ctx, |ui| {
+            act = act.or(bg_actions(ctx, ui, self.compact, self.top));
             let Some(s) = &self.cur else { return };
             let sel = self.sel;
             let ac = TABS.iter().find(|t| t.0 == sel).unwrap().2;
             let v = build_view(sel, s, &self.h);
             let total = ui.available_size();
-            let right_w = (total.x * 0.36).clamp(300.0, 480.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                // trái: biểu đồ
-                ui.allocate_ui_with_layout(vec2(total.x - right_w - 16.0, total.y), Layout::top_down(Align::Min), |ui| {
-                    card(ui, |ui| {
-                        ui.set_min_height(total.y - 38.0);
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(v.title).size(30.0).strong());
-                                ui.label(RichText::new(&v.sub).size(13.0).color(MUT));
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(&v.big).size(42.0).color(ac)));
-                        });
-                        ui.add_space(8.0);
-                        let ch = (ui.available_height() - if sel == Tab::Cpu { 120.0 } else { 34.0 }).max(80.0);
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ch), Sense::hover());
-                        ui.painter().rect(r, 14, Color32::from_black_alpha(70), Stroke::new(1.0_f32, line()), StrokeKind::Inside);
-                        chart(ui, r.shrink(1.0), &v.series(&self.h, sel), v.max, true, 2.2);
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            for (n, c) in &v.legend { ui.label(RichText::new("■").size(12.0).color(*c)); ui.label(RichText::new(*n).size(12.0).color(MUT)); ui.add_space(8.0); }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new("90 giây gần nhất").size(12.0).color(MUT)));
-                        });
-                        if sel == Tab::Cpu {
-                            ui.add_space(8.0);
-                            let n = s.live.cores.len().max(1);
-                            let cw = 56.0;
-                            let per = ((ui.available_width() / (cw + 6.0)) as usize).max(1);
-                            for chunk in s.live.cores.chunks(per).take(((n + per - 1) / per).min(3)) {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    for c in chunk {
-                                        let (r, _) = ui.allocate_exact_size(vec2(cw, 32.0), Sense::hover());
-                                        let p = ui.painter();
-                                        p.rect(r, 8, Color32::from_black_alpha(60), Stroke::new(1.0_f32, line()), StrokeKind::Inside);
-                                        let fh = r.height() * (*c as f32 / 100.0).clamp(0.0, 1.0);
-                                        p.rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.bottom() - fh), pos2(r.right() - 1.0, r.bottom() - 1.0)), 6, a(ac, 110));
-                                        p.text(r.center(), Align2::CENTER_CENTER, format!("{:.0}%", c), FontId::proportional(11.0), TXT);
-                                    }
-                                });
-                                ui.add_space(4.0);
-                            }
-                        }
+            if total.x >= 880.0 && total.y >= 420.0 {
+                let right_w = (total.x * 0.36).clamp(300.0, 480.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    ui.allocate_ui_with_layout(vec2(total.x - right_w - 16.0, total.y), Layout::top_down(Align::Min), |ui| {
+                        chart_card(ui, &v, s, &self.h, sel, ac, total.y - 38.0, None);
+                    });
+                    ui.allocate_ui_with_layout(vec2(right_w - 8.0, total.y), Layout::top_down(Align::Min), |ui| {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| side_cards(ui, &v, ac, Some(total.y - 120.0)));
                     });
                 });
-                // phải: thông số + danh sách
-                ui.allocate_ui_with_layout(vec2(right_w - 8.0, total.y), Layout::top_down(Align::Min), |ui| {
-                    card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::Grid::new("st").num_columns(2).min_col_width((ui.available_width() - 20.0) / 2.0).spacing([20.0, 14.0]).show(ui, |ui| {
-                            for (i, (l, val)) in v.stats.iter().enumerate() {
-                                stat(ui, l, val);
-                                if i % 2 == 1 { ui.end_row(); }
-                            }
-                        });
-                    });
-                    ui.add_space(16.0);
-                    card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height((ui.available_height() - 22.0).max(120.0));
-                        ui.label(RichText::new(v.list_title.to_uppercase()).size(11.5).color(MUT));
-                        ui.add_space(10.0);
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            for it in &v.list {
-                                match it { Item::Row(l, r, p) => row(ui, l, r, *p, ac), Item::Kv(k, val) => kv(ui, k, val) }
-                            }
-                        });
-                    });
+            } else {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let ch = (total.y * 0.55).clamp(150.0, 380.0);
+                    chart_card(ui, &v, s, &self.h, sel, ac, 0.0, Some(ch));
+                    ui.add_space(14.0);
+                    side_cards(ui, &v, ac, None);
+                    ui.add_space(6.0);
                 });
-            });
+            }
         });
+        self.apply(ctx, act);
     }
 }
 
@@ -482,7 +565,7 @@ fn build_view(t: Tab, s: &sys::Sample, _h: &Hist) -> View {
         Tab::Sys => View {
             title: "Hệ thống", sub: format!("{} {}", st.platform, st.version), big: st.os.clone(), max: Some(100.0),
             legend: vec![("CPU", CPU), ("Bộ nhớ", MEM)],
-            stats: vec![("Tên máy", st.hostname.clone()), ("Kiến trúc", st.arch.clone()), ("Hệ điều hành", st.os.clone()), ("Khởi động", fmt_boot(st.boot))],
+            stats: vec![("Tên máy", st.hostname.clone()), ("Kiến trúc", st.arch.clone()), ("Hệ điều hành", st.os.clone()), ("Khởi động", fmt_boot(st.boot)), ("Thời gian chạy", ft(l.uptime)), ("Bo mạch chủ", if st.board.is_empty() { "—".into() } else { st.board.clone() })],
             list_title: "Chi tiết",
             list: vec![
                 Item::Kv("Nền tảng".into(), st.platform.clone()), Item::Kv("Phiên bản".into(), st.version.clone()),
@@ -539,11 +622,13 @@ fn main() -> eframe::Result {
         println!("{}", serde_json::to_string(&s.sample()).unwrap());
         return Ok(());
     }
+    // XSI_SIZE=WxH: đặt cỡ ban đầu (dùng để thử nhiều kích thước)
+    let init = std::env::var("XSI_SIZE").ok().and_then(|v| { let (w, h) = v.split_once('x')?; Some([w.parse().ok()?, h.parse().ok()?]) }).unwrap_or([1320.0_f32, 820.0]);
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("X System Info")
-            .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([560.0, 150.0])
+            .with_inner_size(init)
+            .with_min_inner_size([90.0, 50.0])
             .with_decorations(false),
         ..Default::default()
     };
