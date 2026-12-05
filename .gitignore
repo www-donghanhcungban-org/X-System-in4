@@ -2,3 +2,5 @@
 .autopilot/
 .claude/settings.local.json
 app/go.work
+
+app/target/
