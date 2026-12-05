@@ -1,0 +1,296 @@
+# CI của dự án — `install.py --with-github` ghi `.github/workflows/ci.yml` (copy-if-absent: ci.yml đã sửa thì giữ
+# nguyên, bản mới ở `ci.yml.xtemplates-new` để gộp tay). KHÔNG phụ thuộc stack: mọi lệnh lấy từ
+# `xt.yaml` qua `.xtemplates/scripts/dev-task.sh <task>` (WF-CI-002). CI ghim Python cho công cụ quy trình `.xtemplates/`.
+# Toolchain và phụ thuộc của ứng dụng do dự án khai ở khoá `setup:` của xt.yaml.
+# Tối thiểu số job, song song tối đa trong số đó (ADR-0039, D-128, WF-CI-025): `gate` (một lần cài phụ thuộc,
+# `dev-task.sh gate-par` = typecheck ∥ lint ∥ build → test kèm coverage chạy nền cùng lúc TRONG job, rồi kiểm quy trình) ·
+# `coverage` (khoá sàn `coverage` của xt.yaml khi nó khác `test`, trần riêng — ADR-0123) · `e2e` (job dài) — ba job không
+# `needs`, bắt đầu cùng lúc · `quality` (TỔNG HỢP với `if: always()`, WF-CI-001, kèm bước protection-guard). Các repo cùng tài khoản dùng chung trần job đồng thời: job ngắn tách riêng làm job dài xếp hàng chờ
+# runner — không tách lại build/typecheck/lint/test thành job riêng.
+# Ruleset mẫu (D-116, D-117, D-122) chỉ đòi 2 check: `quality`, `gitleaks` (secret-scan.yml), không đòi "up to date" — PR
+# merge song song, lỗi kết hợp hai PR bị CI trên `main` bắt (merge của steward: `push` khi có `XT_STEWARD_TOKEN`,
+# không thì steward gọi `workflow_dispatch` — xem pr-steward.yml). Thêm kiểm ngắn (vd `dep-audit` theo ngôn ngữ): thêm BƯỚC vào `gate`; thêm job dài và độc lập
+# (DAST, Lighthouse…): thêm job và tên nó vào `quality.needs` — không thêm required check.
+# Đổi tên job là required check: sửa ruleset cùng PR (bước protection-guard của `quality` đỏ).
+name: CI
+
+on:
+  push: { branches: [main] }
+  # Không `edited`: sửa tiêu đề/thân PR không đổi SHA mà chạy lại cả CI nặng (rồi `concurrency` huỷ run cũ). Kiểm tiêu đề PR
+  # ở `pr-title.yml` (nghe `edited`, vài giây).
+  pull_request: { branches: [main], types: [opened, synchronize, reopened] }
+  # pr-steward merge bằng GITHUB_TOKEN (thiếu XT_STEWARD_TOKEN) không kích `push` → steward gọi dispatch trên nhánh đích
+  # (biến XT_CI_WORKFLOW nếu file CI đổi tên). Run dispatch chạy đủ job như `push`; đừng lọc job theo `github.event_name`.
+  workflow_dispatch: {}
+
+# Mặc định tối thiểu cho MỌI job (GITHUB_TOKEN chỉ đọc). Job nào cần hơn tự khai ở job-level.
+permissions:
+  contents: read
+
+# PR: push mới hủy run cũ cùng PR. `main`: mỗi commit một group riêng (run_id), không hủy — giữ bằng chứng CI từng commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Một job cho mọi kiểm ngắn: `gate-par` chạy cùng các lệnh của cổng cục bộ `dev-task.sh gate` nhưng các nhóm độc lập
+  # song song trong job (log từng nhóm in lại nguyên khối; nhóm nào đỏ thì bước đỏ). Nhóm ghi chung file (vd typecheck
+  # sinh mã mà build đọc) → đổi bước thành `dev-task.sh gate` (tuần tự). Coverage: ngưỡng nằm trong chính lệnh `test` của
+  # xt.yaml (vd `--fail-under`) — `gate-par` chạy `test` (và `test_floor` nếu khai), không chia shard;
+  # `test_list`/`test_unit`/`test_combine` chỉ dùng khi đo thấy `gate` là đường dài nhất và tách test ra job riêng.
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # PROGRESS.md: SHA bàn giao phải là tổ tiên HEAD (doctor kiểm)
+          persist-credentials: false
+      - id: framework-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+          update-environment: false
+      - name: Runtime công cụ quy trình
+        env:
+          FRAMEWORK_PYTHON: ${{ steps.framework-python.outputs.python-path }}
+        run: printf 'XT_FRAMEWORK_PYTHON=%s\n' "$FRAMEWORK_PYTHON" >> "$GITHUB_ENV"
+      # D-096: `dev-task.sh gate-par` bỏ qua (`skip`, xanh) task để rỗng → `quality` xanh mà không chạy gì. Bước này đỏ (mọi
+      # `delivery_phase`) tới khi xt.yaml khai lệnh thật cho `lint` và `test`; typecheck/build rỗng vẫn được. Đặt trước
+      # `setup` để đỏ sớm, không tốn thời gian cài phụ thuộc.
+      - name: Cổng bắt buộc đã khai — `lint` và `test` trong xt.yaml không rỗng/no-op
+        run: bash .xtemplates/scripts/dev-task.sh require lint test
+      - name: Toolchain của dự án
+        if: hashFiles('.github/actions/xt-ci-tools/action.yml') != ''
+        uses: ./.github/actions/xt-ci-tools
+      - name: setup — khoá `setup:` của xt.yaml (vắng = bỏ qua)
+        run: bash .xtemplates/scripts/dev-task.sh setup
+      - name: gate-par — typecheck ∥ lint ∥ build → test (kèm ngưỡng coverage của `test`) đúng lệnh trong xt.yaml
+        id: gate-checks
+        run: |
+          flow_pid=
+          if [[ -f docs/autopilot/STAGE.json && -f .xtemplates/scripts/xt_flow.py ]]; then
+            flow_file=$(mktemp)
+            trap 'rm -f "$flow_file"' EXIT
+            "$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt_flow.py --github-summary > "$flow_file" &
+            flow_pid=$!
+          fi
+          gate_status=0
+          bash .xtemplates/scripts/dev-task.sh gate-par || gate_status=$?
+          if [[ -n $flow_pid ]] && ! { wait "$flow_pid" && cat "$flow_file" >> "$GITHUB_STEP_SUMMARY"; }; then
+            echo 'flow_error=true' >> "$GITHUB_OUTPUT"
+          fi
+          exit "$gate_status"
+      # Sàn M/L (LOOP-HARNESS-023): khoá sàn khai riêng trong xt.yaml (`format_check`, kiểm kiểu theo stack) — trước chỉ
+      # `loop verify` chạy nên CI xanh khi sàn đỏ (AUD-XFEAT-020). Lệnh trùng lệnh của gate-par bỏ qua; `e2e` và `coverage`
+      # có job riêng; quy mô S/không blueprint → không áp; khoá thiếu chỉ cảnh báo (như doctor).
+      - name: Sàn Gate M/L — `xt.py floor --run` (khoá sàn đã khai đỏ → bước đỏ)
+        run: '"$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py floor --run --skip e2e --skip coverage'
+      - name: Công cụ quy trình còn nguyên — `xt.py doctor` (đỏ khi có lỗi; cảnh báo không chặn)
+        run: '"$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py doctor'
+      - name: Workflow (ghim SHA, quyền, timeout, secret trên PR) + cấu hình xt.yaml — `xt.py ci-check`
+        run: '"$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py ci-check'
+      # SEC-AI-018 (MUST@L)/SEC-AI-028/CMP-LIC-024: bật bằng cách tạo `prompt-assets-exempt.json` (`[]` hoặc miễn trừ có
+      # `path` + `rule` bắt buộc — id luật, `"*"` = mọi luật — + `reason` + `expires`; `path` khớp theo đoạn: `dir/*` không
+      # phủ thư mục con, dùng `dir/**`); bộ lọc injection runtime có file mẫu riêng thì thêm `--patterns <file>` (cùng nguồn sự thật).
+      # Tài liệu bảo mật/audit TRÍCH lệnh tấn công (sổ audit, ADR, runbook sự cố) sẽ khớp luật `danger` — miễn theo file,
+      # đúng luật, có lý do và hạn, không miễn cả `docs/` (AUD-SEC-360), vd:
+      #   {"path": "docs/ops/AUDIT-*.md", "rule": "danger", "reason": "sổ audit trích lệnh tái hiện", "expires": "YYYY-MM-DD"}
+      #   {"path": "docs/adr/*", "rule": "danger", "reason": "ADR trích lệnh bị chặn làm ví dụ", "expires": "YYYY-MM-DD"}
+      - name: Tài sản prompt (injection, ký tự ẩn, lệnh nguy hiểm, bí mật, bỏ hàng rào, gói/URL không ghim) — `xt.py prompt-assets-scan`
+        if: hashFiles('prompt-assets-exempt.json') != ''
+        run: '"$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py prompt-assets-scan --exempt prompt-assets-exempt.json'
+      - name: Tóm tắt vòng đời dự án
+        if: ${{ !cancelled() && steps.framework-python.outcome == 'success' && (steps.gate-checks.outcome == 'skipped' || steps.gate-checks.outputs.flow_error == 'true') }}
+        env:
+          FLOW_ERROR: ${{ steps.gate-checks.outputs.flow_error }}
+        run: |
+          if [[ $FLOW_ERROR == true ]]; then
+            echo '::error::Không đọc được số liệu vòng đời. Xem lỗi của xt_flow.py ở bước gate-par.'
+            exit 1
+          fi
+          if [[ -f docs/autopilot/STAGE.json && -f .xtemplates/scripts/xt_flow.py ]]; then
+            "$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt_flow.py --github-summary >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Sàn `coverage` (LOOP-HARNESS-023, ADR-0123): chạy CÙNG LÚC với `gate`, không `needs`, không `if` cấp job (job bị bỏ qua
+  # = `skipped` → `quality` đỏ). Chỉ chạy khoá `coverage` khi `floor` còn phải chạy nó (M/L, pha harden, khác lệnh `test`
+  # mà gate-par đã chạy); không thì bỏ qua cài đặt, xanh — như bước sàn trong `gate` trước đây. Trần 40 phút = trần một lệnh
+  # sàn (`XT_RECORD_TIMEOUT`, mặc định 1800 giây) + ~10 phút checkout/toolchain/`setup`.
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: framework-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+          update-environment: false
+      - name: Runtime công cụ quy trình
+        env:
+          FRAMEWORK_PYTHON: ${{ steps.framework-python.outputs.python-path }}
+        run: printf 'XT_FRAMEWORK_PYTHON=%s\n' "$FRAMEWORK_PYTHON" >> "$GITHUB_ENV"
+      - name: coverage-plan — khoá sàn `coverage` có phải chạy không (`xt.py floor --json`)
+        id: plan
+        run: |
+          set -euo pipefail
+          plan="$("$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py floor --json)"
+          "$XT_FRAMEWORK_PYTHON" - "$plan" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          plan = json.loads(sys.argv[1])["plan"]
+          print("run=" + ("true" if any(key == "coverage" and not why for key, _, why in plan) else "false"))
+          print("skip=" + " ".join(sorted({key for key, _, _ in plan} - {"coverage"})))
+          PY
+      - name: Toolchain của dự án
+        if: steps.plan.outputs.run == 'true' && hashFiles('.github/actions/xt-ci-tools/action.yml') != ''
+        uses: ./.github/actions/xt-ci-tools
+      - if: steps.plan.outputs.run == 'true'
+        name: setup — khoá `setup:` của xt.yaml (vắng = bỏ qua)
+        run: bash .xtemplates/scripts/dev-task.sh setup
+      - name: Sàn `coverage` — `xt.py floor --run` chỉ khoá `coverage` (đỏ → bước đỏ)
+        if: steps.plan.outputs.run == 'true'
+        env:
+          SKIP: ${{ steps.plan.outputs.skip }}
+        run: |
+          set -euo pipefail
+          skip=()
+          for key in $SKIP; do skip+=(--skip "$key"); done
+          "$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py floor --run "${skip[@]}"
+
+  # E2E (QA-E2E-001, QA-E2E-029): chạy CÙNG LÚC với `gate`, không `needs` — lệnh `e2e` tự build và phục vụ (vd `webServer`
+  # của Playwright). `e2e-mode`: `off` (chưa khai `e2e`) → bỏ qua; `shard` (lệnh dùng $XT_SHARD, vd
+  # `npx playwright test --shard=${XT_SHARD:-1/1}`) → mỗi shard một phần; `whole` → shard 1 chạy cả suite.
+  e2e:
+    name: e2e ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false # shard khác vẫn chạy hết để thấy mọi chỗ đỏ; kết quả gộp của job vẫn là `failure`
+      matrix:
+        # Một shard. Thêm shard (vd [1, 2]) chỉ khi đo thấy e2e là đường dài nhất của CI (WF-CI-025, ADR-0039).
+        shard: [1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nhận diện cấu hình E2E trống của mẫu
+        id: config
+        run: |
+          # Chỉ nhận đúng một khoá rỗng tường minh. Mọi cấu hình khác dùng bộ phân giải đầy đủ bên dưới.
+          if [[ -f xt.yaml ]] && awk '/^e2e:/ { n++; if ($0 ~ /^e2e:[[:blank:]]*""([[:blank:]]+#.*|[[:blank:]]*)$/) empty++ } END { exit !(n == 1 && empty == 1) }' xt.yaml; then
+            echo 'empty=true' >> "$GITHUB_OUTPUT"
+          fi
+      - id: framework-python
+        if: steps.config.outputs.empty != 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+          update-environment: false
+      - name: Runtime công cụ quy trình
+        if: steps.config.outputs.empty != 'true'
+        env:
+          FRAMEWORK_PYTHON: ${{ steps.framework-python.outputs.python-path }}
+        run: printf 'XT_FRAMEWORK_PYTHON=%s\n' "$FRAMEWORK_PYTHON" >> "$GITHUB_ENV"
+      - id: mode
+        name: e2e-mode — có suite E2E không, chia shard được không (đọc xt.yaml)
+        run: |
+          set -euo pipefail
+          mode="$(bash .xtemplates/scripts/dev-task.sh e2e-mode)"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "e2e-mode: $mode"
+      - name: Toolchain của dự án
+        if: (steps.mode.outputs.mode == 'shard' || (steps.mode.outputs.mode == 'whole' && matrix.shard == 1)) && hashFiles('.github/actions/xt-ci-tools/action.yml') != ''
+        uses: ./.github/actions/xt-ci-tools
+      - if: steps.mode.outputs.mode == 'shard' || (steps.mode.outputs.mode == 'whole' && matrix.shard == 1)
+        name: setup — khoá `setup:` của xt.yaml (vắng = bỏ qua)
+        run: bash .xtemplates/scripts/dev-task.sh setup
+      - if: steps.mode.outputs.mode == 'shard' || (steps.mode.outputs.mode == 'whole' && matrix.shard == 1)
+        name: e2e — `e2e_setup` rồi `e2e` với XT_SHARD=I/N
+        env:
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ strategy.job-total }}
+        run: bash .xtemplates/scripts/dev-task.sh e2e "$SHARD" "$TOTAL"
+
+  # Required check `quality` (ruleset `.github/rulesets/main.json`): TỔNG HỢP mọi job con (WF-CI-001). `always()` — không
+  # phải `!cancelled()`: run bị huỷ thì `quality` vẫn chạy và ĐỎ (job con `cancelled`/`skipped` ≠ `success`). Với
+  # `!cancelled()`, run bị huỷ làm `quality` thành `skipped`, mà required check `skipped` được GitHub tính là ĐẠT →
+  # auto-merge có thể merge mã chưa qua test. Job matrix: `needs.<job>.result` là kết quả gộp.
+  # Bước protection-guard — hàng rào cho hàng rào: (1) mọi required check trong ruleset mẫu phải là job có thật (chặn
+  # khoá-nhánh-do-đổi-tên-job; context thêm tay mà chưa có job → đỏ tới khi viết job đó hoặc bỏ khỏi ruleset); (2) ruleset
+  # trên nhánh mặc định có đang hiệu lực không — chỉ CẢNH BÁO (không đỏ) để repo mới chưa import vẫn merge được. API
+  # `rules/branches` chỉ cần quyền đọc metadata mà GITHUB_TOKEN luôn có — `contents: read` của workflow là đủ.
+  quality:
+    name: quality
+    needs: [gate, coverage, e2e]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+      - name: protection-guard — required check trong ruleset ↔ job có thật
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/rulesets/main.json ]; then
+            echo "::warning::Không có .github/rulesets/main.json — không có required check để đối chiếu."; exit 0
+          fi
+          jobs=$(python3 - <<'PY'
+          import glob, re
+          names = set()
+          for f in glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml"):
+              txt = open(f, encoding="utf-8").read()
+              m = re.search(r"^jobs:\n(.*)", txt, re.S | re.M)
+              if not m: continue
+              for jm in re.finditer(r"^  ([A-Za-z0-9_-]+):\n((?:    .*\n|\n)*)", m.group(1), re.M):
+                  key, body = jm.group(1), jm.group(2)
+                  nm = re.search(r"^    name:\s*(.+?)\s*$", body, re.M)
+                  names.add(nm.group(1).strip('"\'') if nm else key)
+          print("\n".join(sorted(names)))
+          PY
+          )
+          fail=0
+          for c in $(python3 -c "import json;[print(x['context']) for r in json.load(open('.github/rulesets/main.json'))['rules'] if r['type']=='required_status_checks' for x in r['parameters']['required_status_checks']]"); do
+            grep -qx "$c" <<<"$jobs" || { echo "::error::Required check '$c' không khớp job nào trong .github/workflows/"; fail=1; }
+          done
+          [ "$fail" = 0 ] && echo "OK — mọi required check đều là job có thật."
+          exit $fail
+      - name: protection-guard — ruleset trên nhánh mặc định đang hiệu lực? (cảnh báo)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -uo pipefail
+          rules=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/rules/branches/$BRANCH" || echo "[]")
+          for t in pull_request required_status_checks deletion non_fast_forward; do
+            if ! python3 -c "import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if any(x.get('type')==sys.argv[2] for x in r) else 1)" "$rules" "$t"; then
+              echo "::warning::Nhánh $BRANCH chưa có rule '$t' — import .github/rulesets/main.json (Settings → Rules → Rulesets → Import)."
+            fi
+          done
+          echo "Đã kiểm ruleset (cảnh báo nếu thiếu)."
+      # `always()`: bước tổng hợp chạy cả khi bước protection-guard đỏ hay checkout lỗi — log luôn nêu job con nào đỏ.
+      - name: Mọi job con phải `success`
+        if: ${{ always() }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          bad = {job: v.get("result") for job, v in needs.items() if v.get("result") != "success"}
+          for job, v in sorted(needs.items()):
+              print(f"{job}={v.get('result')}")
+          if not needs or bad:
+              print(f"::error::Job con không `success`: {bad or 'không có job con nào'}")
+              sys.exit(1)
+          PY

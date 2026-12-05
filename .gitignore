@@ -1,0 +1,4 @@
+# Công cụ quy trình: trạng thái autopilot cục bộ, settings cá nhân
+.autopilot/
+.claude/settings.local.json
+app/go.work
