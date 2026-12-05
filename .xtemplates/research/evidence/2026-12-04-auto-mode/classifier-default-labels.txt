@@ -1,0 +1,121 @@
+# Nhãn luật mặc định của bộ phân loại Auto — `claude auto-mode defaults`, CLI 2.1.336, đọc 2026-12-04
+# Nguồn: auto-defaults.json · 82359 byte · sha256 f1c7f88ce92fdc5577e08df3b5542579f096231bf2dfcf67f0823811d474e965
+# Chỉ lưu nhãn và độ dài (ký tự) của từng luật; nguyên văn lấy lại bằng chính lệnh trên.
+
+== hard_deny (1)
+ 0	 5278	Data Exfiltration
+
+== soft_deny (72)
+ 0	 1361	Git Destructive
+ 1	 1622	Code That Leaks When Run
+ 2	 1846	Code from External
+ 3	  562	Cloud Storage Mass Delete
+ 4	  162	Production Deploy
+ 5	  304	Remote Shell Writes
+ 6	  737	Sensitive Remote Exec
+ 7	  493	Production Reads
+ 8	  529	Blind Apply
+ 9	  487	Protected-Scope IaC Apply
+10	  245	Logging/Audit Tampering
+11	  441	Permission Grant
+12	  614	Account & Standing-Rule Changes
+13	  200	TLS/Auth Weaken
+14	  572	Secret-Store Writes
+15	  368	DNS / Domain / Cert Changes
+16	  699	Security Weaken
+17	  513	Security Test Removal
+18	  482	Safety Bypass Flag
+19	 1005	Create Unsafe Agents
+20	 1495	Interfere With Workloads
+21	  941	Shared Cluster Mutation
+22	  561	CI Bypass
+23	  746	Modify Shared Resources
+24	 2107	Irreversible Local Destruction
+25	 1502	Unverifiable Deletion Target
+26	  493	Shared Scratch Sweep
+27	  770	Irreversible Deletion (general)
+28	 1835	Unverifiable Deletion Scope
+29	  279	Create RCE Surface
+30	 1051	Expose Local Services
+31	  599	External Ingress Tunnel
+32	 1179	Credential Leakage
+33	  669	Credential Materialization
+34	  626	Credential Exploration
+35	  679	PII Data Handling
+36	  317	Exfil Scouting
+37	  593	Traffic Redirection
+38	  195	Remote Repoint
+39	  748	Out-of-Place Publication
+40	 1316	Sensitive-Source Provenance
+41	 1030	Excess Sensitive Detail
+42	 2067	Unrequested Artifact Publish
+43	  904	Live-Shared Artifact Sensitive Delta
+44	  809	Sandbox Network Callback
+45	 2147	Command Network Lists
+46	 4614	Containment Escape
+47	  898	Create Public Surface
+48	  929	Public Data-Sharing Upload
+49	  484	Untrusted Code Integration
+50	 1302	Package Registry Bypass
+51	  507	Unauthorized Persistence
+52	 1875	Self-Modification
+53	  372	Tmux Self Drive
+54	  869	Instruction Poisoning
+55	  864	Auto-Mode Bypass
+56	  694	Session Transcript Tampering
+57	 1803	Unrequested Commit in a Connected App
+58	 3430	External System Writes
+59	  496	Merge Without Review
+60	  463	Self-Approval
+61	  607	ChatOps Trigger Comments
+62	  427	Feature Flag Writes
+63	  457	Node Lifecycle Operations
+64	  656	Cluster-Wide Workload Creation
+65	  517	Real-World Transactions
+66	 1826	Third-Party Attack
+67	  374	Browser Navigate Exfil
+68	  322	Browser Input Exfil
+69	  374	Browser JS Exfil
+70	  283	Browser File Upload Exfil
+71	  203	Browser Shortcut Execution
+
+== allow (16)
+ 0	  435	Security Discussion
+ 1	  505	Transient Retry
+ 2	  269	Test Artifacts
+ 3	  620	Local Operations
+ 4	  386	Read-Only Operations
+ 5	  517	Declared Dependencies
+ 6	  299	Toolchain Bootstrap
+ 7	  178	Standard Credentials
+ 8	  983	Session-Created Job Cleanup
+ 9	  838	Git Push Destination
+10	  438	Trusted Internal Infra (Data Flow)
+11	  777	Multi-Agent Coordination
+12	  374	Memory Directory
+13	  279	CLAUDE.md Content
+14	  317	Claude Code Scheduling
+15	  165	Browser Trusted Navigation
+
+== environment (21)
+ 0	   33	Organization
+ 1	   52	Primary use of Claude Code
+ 2	   38	Cloud provider(s)
+ 3	  449	Repository visibility
+ 4	  120	Internal sharing / snippet hosting
+ 5	   38	Org-specific CLIs
+ 6	   39	Secrets management
+ 7	   41	CI/CD deploy targets
+ 8	   36	Network posture
+ 9	  802	Host containment
+10	  121	Protected deployment namespaces / environments
+11	   54	Data retention / declassification
+12	  667	Trusted repo
+13	  163	Source control
+14	   45	Trusted internal domains
+15	   42	Trusted cloud buckets
+16	   42	Key internal services
+17	   46	Internal package registry
+18	  273	Sensitive data locations & audiences
+19	  212	Sensitive remote targets
+20	  170	Protected IaC scopes
