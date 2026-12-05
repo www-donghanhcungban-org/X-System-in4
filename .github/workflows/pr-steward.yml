@@ -1,0 +1,107 @@
+name: pr-steward
+
+# Quản PR không cần phiên agent (ADR-0027, D-054): PR đủ tiêu chuẩn theo "merge theo làn" (ADR-0024/0025) phải vào nhánh
+# chính kể cả khi phiên agent đã dừng, container khởi động lại hay PR do phiên khác mở. Job gọi `xt.py pr steward --apply`:
+# với MỌI PR đang mở → `pr next` (review theo `merge_review`; mặc định không bắt buộc) → merge GHIM head (`PUT pulls/N/merge` với `sha=<head>`, chỉ khi `merge-check` = `merge` ở
+# đúng head đó) / tắt auto-merge do người bật / cập nhật nhánh tụt sau nhánh đích khi có XT_STEWARD_TOKEN; CI
+# chưa xong → `wait` (lượt `workflow_run` của CI hoặc lịch 10 phút xét lại). Máy KHÔNG bao giờ bật auto-merge của GitHub
+# (D-122, ADR-0036 — auto-merge không ghim head): không cần "Allow auto-merge" ở Settings → General, nên TẮT để không ai
+# bật nhầm. Việc cần người hoặc agent (review, sửa, ngoại lệ cứng) chỉ ghi vào bản tóm tắt.
+#
+# An toàn: không trigger `pull_request*`, job chỉ checkout NHÁNH MẶC ĐỊNH (không code của PR) và chạy `xt.py` ở đó;
+# `issue_comment` chỉ chạy khi comment mang dấu review của OWNER/COLLABORATOR/MEMBER (MEMBER: `xt.py` hỏi quyền ghi repo
+# trước khi tin dấu). PR từ fork hoặc của tác giả không có quyền
+# ghi repo không bao giờ được steward tự merge (chỉ báo — người merge). PR từng vào làn chuẩn được gắn nhãn
+# Khi `merge_review: required`, `xt-standard-lane` giữ yêu cầu review ở head kể cả khi diff thu nhỏ.
+# Token: NÊN đặt `XT_STEWARD_TOKEN` (fine-grained PAT hoặc GitHub App: contents + pull requests: write) — merge do token
+# này kích workflow `push` trên nhánh chính (CI chạy lại trên commit merge, lớp đỡ khi ruleset không đòi "up to date";
+# trước D-122 việc này do auto-merge của GitHub kích). Không có thì dùng GITHUB_TOKEN: merge vẫn vào, nhưng GitHub không
+# chạy workflow `push` cho commit do GITHUB_TOKEN tạo (trừ `workflow_dispatch`/`repository_dispatch`) → sau merge thành
+# công steward gọi `workflow_dispatch` của `ci.yml` trên nhánh đích (T-2402; job cần `actions: write`; tên khác: biến
+# `XT_CI_WORKFLOW`), và PR đổi `VERSION` (repo có `release-tag.yml`) → dispatch cả `release-tag.yml` ghim commit merge
+# (AUD-HAR-124); dispatch lỗi → merge giữ nguyên, job đỏ kèm lý do ở summary. GitHub cũng không chạy `pull_request`
+# cho commit cập nhật nhánh do GITHUB_TOKEN tạo → thiếu XT_STEWARD_TOKEN thì steward chỉ báo nhánh tụt.
+#
+# Theo sự kiện (AUTO-05, T-1517): xét lại PR ngay khi check xong thay vì chờ lịch — `workflow_run` khi workflow `CI` (job
+# `quality`) chạy xong (check của GitHub Actions; `check_suite` KHÔNG kích workflow cho check suite do Actions tạo — chống
+# đệ quy; stub `merge-gate` không mang thông tin nên không kích, D-122), `check_suite: completed` cho check của app ngoài
+# (CI bên thứ ba). Payload cho biết PR kích hoạt; chế độ mặc định xét mọi PR theo số PR tăng dần. Head, auto-merge, check luôn
+# đọc lại từ GitHub, và `xt.py` đọc lại PR ngay trước mỗi hành động — khoá (repo, PR, head, hành động): sự kiện lặp, sai
+# thứ tự, re-run sau restart không lặp tác dụng phụ. Lịch 10 phút là lưới bù. Dự án đích đặt tên workflow CI khác thì
+# sửa danh sách `workflows:` (tên không khớp = không bao giờ kích). Hai trigger này đều chạy trên nhánh mặc định, không
+# code của PR (như `issue_comment`); job không tải artifact của run kích nó.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  issue_comment: # zizmor: ignore[dangerous-triggers] — chỉ checkout nhánh mặc định, không chạy code PR; comment phải mang dấu review của người có quyền ghi
+    types: [created]
+  check_suite:
+    types: [completed]
+  workflow_run: # zizmor: ignore[dangerous-triggers] — chỉ checkout nhánh mặc định, không chạy code PR, không tải artifact của run kích nó
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Chỉ PR này (số); để trống = mọi PR mở"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Một lượt steward tại một thời điểm; mỗi lượt xét các PR theo số PR tăng dần.
+concurrency:
+  group: pr-steward
+  cancel-in-progress: false
+
+jobs:
+  steward:
+    name: pr-steward
+    # issue_comment: chỉ comment trên PR, mang dấu review, của người có quyền ghi repo (dấu giả của người ngoài bỏ qua).
+    if: >-
+      github.event_name != 'issue_comment' || (
+        github.event.issue.pull_request &&
+        contains(github.event.comment.body, 'xt-review v') &&
+        (
+          contains(fromJSON('["OWNER","COLLABORATOR","MEMBER"]'), github.event.comment.author_association) ||
+          (vars.XT_REVIEW_IDENTITY != '' && github.event.comment.user.login == vars.XT_REVIEW_IDENTITY)
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # merge
+      actions: write # CHỈ để dispatch `ci.yml` (T-2402) và `release-tag.yml` khi PR đổi VERSION (AUD-HAR-124) sau merge bằng GITHUB_TOKEN
+      pull-requests: write # tắt auto-merge do người bật, cập nhật nhánh, đọc PR
+      issues: write # đọc comment review; gắn nhãn xt-standard-lane
+      checks: read # merge-check đọc check-run
+      statuses: read # và commit status
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }} # `workflow_dispatch` chạy được trên mọi ref: luôn chạy mã của nhánh mặc định, không mã nhánh/tag do người có quyền ghi đẩy
+          persist-credentials: false
+          fetch-depth: 0 # merge-check đọc xt.yaml đã commit ở origin/<nhánh đích>
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+
+      - name: pr steward — merge ghim head cho PR đủ tiêu chuẩn
+        env:
+          GH_TOKEN: ${{ secrets.XT_STEWARD_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          XT_STEWARD_UPDATE: ${{ secrets.XT_STEWARD_TOKEN != '' && 'on' || 'off' }}
+          PR: ${{ inputs.pr || '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          xt=scripts/xt.py
+          [ -f "$xt" ] || xt=.xtemplates/scripts/xt.py # dự án đích: công cụ quy trình ở .xtemplates/
+          if [ -n "$PR" ]; then
+            python3 "$xt" pr steward --apply --repo "$GH_REPO" --pr "$PR"
+          elif [ "$EVENT" = check_suite ] || [ "$EVENT" = workflow_run ]; then
+            python3 "$xt" pr steward --apply --repo "$GH_REPO" --event "$GITHUB_EVENT_PATH"
+          else
+            python3 "$xt" pr steward --apply --repo "$GH_REPO"
+          fi
