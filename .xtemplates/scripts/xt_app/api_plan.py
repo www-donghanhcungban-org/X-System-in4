@@ -101,13 +101,17 @@ def _deferred(ctx: Ctx, st: Dict[str, Any]) -> Dict[str, str]:
 def _body(ctx: Ctx, rel: Optional[str], tasks: List[Dict[str, Any]], st: Dict[str, Any], mx: int) -> Dict[str, Any]:
     x = ctx.xt
     deferred = x._deferred(st)
-    waves = x.plan_waves(tasks, deferred, mx)
+    design = x.addon("design")
+    waves = design.waves(x, ctx.base, tasks, deferred, mx) if design else x.plan_waves(tasks, deferred, mx)
+    ready = x.plan_ready(tasks, deferred)
+    if design:
+        ready, _ = design.hold(x, ctx.base, ready)
     return {
         "path": rel,
         "sections": _sections(tasks),
         "waves": waves["waves"],
         "blocked": waves["blocked"],
-        "overlaps": x.plan_overlaps(x.plan_ready(tasks, deferred)),
+        "overlaps": x.plan_overlaps(ready),
         "cycles": x.plan_cycle_nodes(tasks),
         "unknown_after": x.plan_unknown_after(tasks),
         "bad_links": x.plan_bad_links(tasks),

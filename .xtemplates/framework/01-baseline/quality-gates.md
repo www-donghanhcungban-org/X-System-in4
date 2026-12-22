@@ -3,7 +3,7 @@ title: Cổng chất lượng tối thiểu (lint · format · type · test · C
 kind: baseline
 prefix: BASE-GATE
 applies_to: [all]
-updated: 2026-11-24
+updated: 2026-12-15
 ---
 
 # Cổng chất lượng tối thiểu (lint · format · type · test · CI)
@@ -57,6 +57,7 @@ updated: 2026-11-24
 - [ ] `BASE-GATE-018` **MAY** Fitness function cho **chính CI** (AST/script): job `quality` không được `continue-on-error`, không `if: false`, không `|| true` ở bước cổng. → Kiểm: `xt.py ci-check` exit 0 trong CI (bắt `continue-on-error`, thiếu `permissions`/`timeout-minutes`, action chưa ghim SHA) và job `protection-guard` đối chiếu required check ↔ job thật; `if: false`/`|| true` chưa có máy kiểm, tự rà. · Nguồn: catalog 23 §3.3 (`ci_guard`, bản gốc của ý này)
 - [ ] `BASE-GATE-019` **MUST@M** Ruleset nhánh mặc định không có ai (kể cả admin/bot) trong bypass list; review bắt buộc trước merge theo [`WF-GIT-011`](../10-workflow/git-and-branching.md). → Kiểm: ruleset JSON có `bypass_actors: []` (ruleset dạng code theo `WF-GIT-002`). · Nguồn: GitHub rulesets; Scorecard Branch-Protection
 - [ ] `BASE-GATE-020` **SHOULD** Bộ test chạy **song song theo số nhân**: pytest với pytest-xdist `-n auto`; Jest/Vitest, `go test`, `cargo test` song song mặc định — không tắt; Playwright đặt `workers`. Test dùng chung tài nguyên (DB, cổng mạng, thư mục) phải tách theo worker (vd `PYTEST_XDIST_WORKER`, `JEST_WORKER_ID`, `VITEST_POOL_ID`, `TEST_PARALLEL_INDEX` của Playwright) trước khi tăng số worker; độc lập thứ tự theo [`QA-STRAT-007`](../14-testing-quality/test-strategy.md). Lệnh `test` tự dò của `scripts/dev-task.sh` làm sẵn cho pytest có xdist (`XT_JOBS=N`, `1` = tuần tự). → Kiểm: lệnh `test` (khai trong `xt.yaml` hoặc tự dò) không chứa cờ ép một worker khi không ghi lý do — `jest --runInBand`/`-i`, `vitest --no-file-parallelism`/`--maxWorkers=1`, `go test -p 1`, `cargo test -- --test-threads=1`, `playwright test --workers=1`; pytest có `-n auto` hoặc `-n <N>`. · Nguồn: D-367, D-369; tài liệu pytest-xdist, Jest CLI, Vitest CLI, `go help build` (`-p`), Playwright parallelism (chưa xác minh 2026-11-05)
+- [ ] `BASE-GATE-021` **SHOULD** Cổng chặn **mới** (lint luật mới, SAST, quét ký tự, cổng AI trong CI…) ra mắt ở **chế độ báo cáo** (không chặn) đủ một khoảng đo được (khuyến nghị ≥ 1 tuần hoặc vài chục PR) rồi mới bật chặn; lần quét đầu đã 0 phát hiện thì bật chặn ngay được, ghi lý do ở PR. Hợp đồng kết quả (id ổn định trong baseline, exit 0/1/2, không chạy được không tính là sạch) là của [`QA-STATIC-021`](../14-testing-quality/static-analysis-and-code-quality.md). → Kiểm: PR bật chặn dẫn số lần chạy báo cáo trước đó hoặc kết quả quét đầu 0 phát hiện. · Nguồn: stored 12 §3m (`XT-H-166`, security-audit-skill: `--fail-on never` một tuần rồi `high`; đọc mã 2026-12-14, chưa chạy)
 
 ## Bẫy thường gặp
 

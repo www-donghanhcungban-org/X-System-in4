@@ -3,7 +3,7 @@ title: Phụ thuộc: lockfile, cập nhật, license, lỗ hổng
 kind: baseline
 prefix: BASE-DEP
 applies_to: [all]
-updated: 2026-11-24
+updated: 2026-12-06
 ---
 
 # Phụ thuộc: lockfile, cập nhật, license, lỗ hổng
@@ -54,7 +54,7 @@ updated: 2026-11-24
 - [ ] `BASE-DEP-017` **MAY** Vendor (sao chép có lock: ghim commit, sha256 từng file, ghi lý do `rejected` cho phần bỏ) phụ thuộc nhỏ hoặc nhạy cảm của **mã ứng dụng**. Skill/MCP server/plugin của agent không thuộc mục này — bắt buộc theo [`SEC-SUPPLY-016`](../12-security/supply-chain.md). → Kiểm: `docs/integrations/*.lock.json` có commit + sha256; script `verify-vendor` chạy trong CI. · Nguồn: catalog 23 §3.1, 20 §3b (vendor-with-lock)
 - [ ] `BASE-DEP-018` **MAY** Kiểm điểm **Scorecard** của phụ thuộc quan trọng (`scorecard --repo=github.com/<o>/<r>`) trước khi thêm; điểm Maintained/Vulnerabilities thấp là tín hiệu cân nhắc. → Kiểm: ghi điểm trong PR thêm phụ thuộc. · Nguồn: OpenSSF Scorecard
 - [ ] `BASE-DEP-019` **SHOULD** Cập nhật tự động chỉ đưa vào **bản ổn định** (không alpha/beta/rc/canary/nightly) và theo dõi cả **toolchain** chứ không riêng gói: phiên bản runtime (`.python-version`, `.nvmrc`/`engines`, `go` directive, `rust-toolchain`), base image, action CI; dùng bản pre-release phải có ADR nêu lý do và ngày bỏ. → Kiểm: `dependabot.yml`/`renovate.json` có ecosystem cho toolchain; grep lockfile/manifest không thấy `-alpha`/`-beta`/`-rc`/`-canary` ngoài danh sách ADR. · Nguồn: chủ dự án 2026-10-31 (`research/2026-10-31-stored-delta-autonomy.md` §XT-H); Dependabot docs *cooldown* (chưa xác minh ngày đọc)
-- [ ] `BASE-DEP-020` **SHOULD** Khi `xt.yaml` đặt `merge_autonomy: L3` và `merge_hard_exceptions: auto` (chủ dự án đã chọn tự chủ cao), PR nâng **major** (`BASE-DEP-012`) do autopilot làm trọn qua skill `/upgrade`: đọc changelog/hướng dẫn migration của upstream, sửa code theo breaking change, Gate đầy đủ xanh, reviewer năng lực cao hơn duyệt sạch ở head, D-NNN ghi rủi ro và đường lùi (revert PR). Runtime, engine cơ sở dữ liệu và thư viện auth/mật mã vẫn theo `BASE-DEP-012`. → Kiểm: PR major có D-NNN, link changelog upstream và review sạch ở head. · Nguồn: chủ dự án 2026-10-31 (`research/2026-10-31-stored-delta-autonomy.md`); ADR-0047, ADR-0056 của khung
+- [ ] `BASE-DEP-020` **SHOULD** Khi `xt.yaml` đặt `merge_autonomy` ≥ L3 (L4 không đổi quyền merge, ADR-0136) và `merge_hard_exceptions: auto` (chủ dự án đã chọn tự chủ cao), PR nâng **major** (`BASE-DEP-012`) do autopilot làm trọn qua skill `/upgrade`: đọc changelog/hướng dẫn migration của upstream, sửa code theo breaking change, Gate đầy đủ xanh, reviewer năng lực cao hơn duyệt sạch ở head, D-NNN ghi rủi ro và đường lùi (revert PR). Runtime, engine cơ sở dữ liệu và thư viện auth/mật mã vẫn theo `BASE-DEP-012`. → Kiểm: PR major có D-NNN, link changelog upstream và review sạch ở head. · Nguồn: chủ dự án 2026-10-31 (`research/2026-10-31-stored-delta-autonomy.md`); ADR-0047, ADR-0056 của khung
 - [ ] `BASE-DEP-021` **SHOULD** Mỗi `!=`, cận trên `<` hoặc `overrides` trong manifest có chú thích trỏ advisory/issue (GHSA, URL) và điều kiện gỡ; CI đỏ khi bản đã loại xuất hiện trong lockfile. → Kiểm: script đọc `pyproject.toml`/`requirements*.txt`: dòng có `!=` hoặc `<[0-9]` phải có `#` kèm URL/GHSA; `overrides` của `package.json` có dòng tương ứng trong `docs/DEPENDENCIES.md`. · Nguồn: LiteLLM v1.107.0 bị xâm phạm, ghim `litellm <1.107` (https://docs.litellm.ai/blog, tra 2026-11-04)
 
 ## Bẫy thường gặp

@@ -1,13 +1,15 @@
 ---
 title: Chỉ mục khung X-Templates
 kind: index
-updated: 2026-10-14
+updated: 2026-12-20
 ---
 
 # Khung X-Templates — chỉ mục
 
 > Thư viện yêu cầu có ID cho mọi phần mềm. Đọc [`00-method/`](00-method/README.md) trước, rồi ghép blueprint cho dự án
 > bằng `xt.py compose` (xem [`00-method/composition.md`](00-method/composition.md)).
+
+Chọn skill theo đầu ra trong [catalog toàn khung](skill-catalog.md); thiết kế/frontend/UX xem [catalog riêng](06-design-ux/skill-catalog.md).
 
 | # | Mảng | Trả lời câu hỏi | Ghép vào blueprint |
 |---|---|---|---|
@@ -41,3 +43,16 @@ updated: 2026-10-14
 | Kiến trúc sư | `05-architecture/` → `09-database/` → `12-security/threat-modeling` |
 | Kỹ sư frontend/backend | `07-frontend/` hoặc `08-backend/` → `14-testing-quality/` |
 | Người làm AI | `13-ai-engineering/` → `12-security/` → `16-compliance-privacy/` |
+
+## Chỉ mục ID
+
+[control-index.json](control-index.json) có `schema` bằng 1. Mỗi khoá trong `files` là đường dẫn Markdown
+tính từ `framework/`, giá trị là danh sách ID đã sắp xếp, kể cả ID ngừng dùng. Khi đối chiếu với nhánh
+chính, lấy SHA của nhánh một lần rồi đọc chỉ mục và tài liệu ở cùng SHA. Tra nội dung gốc để biết mức áp dụng.
+
+Sau khi thêm hoặc di chuyển ID trong kho khung, chạy từ gốc kho và commit chỉ mục cùng thay đổi nguồn.
+
+```sh
+python3 -c 'from tests.test_control_index import INDEX, render; INDEX.write_bytes(render())'
+python3 -m unittest tests.test_control_index
+```

@@ -34,7 +34,10 @@ cổng thật với GitHub giả. Không cần mạng hay dịch vụ ngoài sau
 - `SITE_URL` lúc build (mặc định `https://example.com`); tên/mô tả công ty ở `src/site.ts`.
 - `public/admin/config.yml`: `backend.repo` và `backend.base_url` (địa chỉ proxy). Không ghi secret vào đây.
 - Proxy (`pnpm auth`, sau reverse proxy có TLS): `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` (kho bí mật của nơi chạy),
-  `SITE_ORIGIN`, `ADMIN_USERS`; tuỳ chọn `AUTH_RATE_LIMIT` (mặc định 10/phút), `AUTH_TRUST_PROXY=1`, `AUTH_PORT`.
+  `SITE_ORIGIN`, `ADMIN_USERS`; tuỳ chọn `AUTH_RATE_LIMIT` (mặc định 10/phút), `AUTH_PORT`. **Chạy sau reverse proxy thì
+  phải đặt `AUTH_TRUST_PROXY=1`** (proxy ghi địa chỉ khách vào cuối `X-Forwarded-For`): không đặt thì mọi khách chung địa chỉ
+  socket của proxy = chung một khoá, 10 yêu cầu/phút của cả thế giới và quản trị viên bị khoá ngoài. Không đặt khi không
+  có proxy (khách tự đặt được header). Bảng đếm tối đa 10 000 khoá; đầy thì đuổi khoá cũ nhất.
   Callback của OAuth App: `https://<proxy>/callback`; scope proxy xin: `repo read:user`.
 - MFA admin (`BE-AUTH-013`) giao cho GitHub (ADR-0109 §3): bật "Require two-factor authentication" ở tổ chức và ghi vào
   hồ sơ bàn giao; proxy từ chối tài khoản chưa bật 2FA như lớp thứ hai.

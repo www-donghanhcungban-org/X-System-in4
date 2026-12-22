@@ -1,6 +1,7 @@
 """Loại `i18n` (XC-I18N-009): catalog bản dịch JSON (phẳng hoặc lồng) phải khớp tệp nguồn. `--opt source=<tệp>` bắt buộc; mỗi
 tệp còn lại là locale đích. Báo: `LOC000` không đọc được/không phải JSON object, `LOC001` thiếu khoá so với nguồn, `LOC002`
-khoá thừa, `LOC003` cú pháp ICU hỏng (ngoặc `{}` không cân, dấu `'` chưa đóng), `LOC004` tập tham số khác nguồn, `LOC005` giá
+khoá thừa, `LOC003` cú pháp ICU hỏng (ngoặc `{}` không cân, dấu `'` chưa đóng; ở nguồn thì báo một lần trên tệp nguồn,
+AUD-CODE-072), `LOC004` tập tham số khác nguồn, `LOC005` giá
 trị có thẻ script/trình xử lý sự kiện/URI script mà nguồn không có, `LOC006` mức đầy đủ dưới `--opt min=<0-100>` (mặc định
 100), `LOC007` lá không phải chuỗi. Khoá lồng làm phẳng bằng dấu chấm; mọi bước lặp tường minh (không đệ quy)."""
 
@@ -219,9 +220,7 @@ def _compare(
             source_info: tuple[str, frozenset[str]] | None = None
             source_risk: frozenset[str] = frozenset()
         else:
-            source_info = cache.get(key)
-            if source_info is None:
-                source_info = cache[key] = scan_icu(source_value)
+            source_info = cache[key]  # `_source_icu` đã quét mọi lá chuỗi của nguồn
             source_risk = _risky(source_value)
         if not error and source_info is not None and not source_info[0] and names != source_info[1]:
             lost = sorted(source_info[1] - names)
@@ -248,13 +247,26 @@ def _compare(
     return found
 
 
+def _source_icu(path: Path, src: Flat, cache: dict[str, tuple[str, frozenset[str]]]) -> list[Finding]:
+    """`LOC003` cho khoá nguồn có ICU hỏng, một lần trên tệp nguồn (AUD-CODE-072): nguồn hỏng thì không so được tham số
+    (`LOC004` tắt cho khoá đó), nên chính nó phải làm lượt kiểm đỏ. Điền sẵn `cache` cho các lượt so đích."""
+    broken: list[str] = []
+    for key in sorted(src):
+        value = src[key]
+        if isinstance(value, str):
+            cache[key] = scan_icu(value)
+            if cache[key][0]:
+                broken.append(f"{_show(key)}: ICU hỏng ở nguồn ({cache[key][0]})")
+    return _per_key(str(path), "LOC003", broken)
+
+
 def check(files: list[Path], opts: dict[str, str]) -> list[Finding]:
     ignore = {code for code in opts.get("ignore", "").split(",") if code}
     minimum = _min_opt(opts)
     source_path, src = _source(opts)
     resolved = source_path.resolve()
     cache: dict[str, tuple[str, frozenset[str]]] = {}
-    found: list[Finding] = []
+    found = _source_icu(source_path, src, cache)
     for path in files:
         if path.resolve() == resolved:
             continue

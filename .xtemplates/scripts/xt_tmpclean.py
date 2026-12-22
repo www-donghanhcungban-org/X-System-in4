@@ -3,7 +3,8 @@
 Chỉ xét con trực tiếp của thư mục tạm (`tempfile.gettempdir()`) có tên bắt đầu bằng tiền tố (`tmp_prefix` ở xt.yaml,
 mặc định `xt-`; dạng `^[a-z][a-z0-9]*-$`). CLI từ chối `--prefix` khác tiền tố của dự án: dự án nào chỉ xoá mục của
 dự án đó. Chỉ xoá mục cùng chủ, cũ hơn ngưỡng (mtime mới nhất trong cả cây, không chỉ của gốc), realpath còn trong thư
-mục tạm; symlink bị `unlink` chính nó, không bao giờ đi theo. Lỗi xoá một mục được ghi lại, lệnh vẫn chạy tiếp.
+mục tạm; symlink bị `unlink` chính nó, không bao giờ đi theo. Lỗi xoá một mục được ghi lại, lệnh vẫn chạy tiếp rồi exit 1 nếu còn mục lỗi (exit 2: tiền tố sai/chưa khai;
+dự án đích có `.xtemplates/` phải khai `tmp_prefix`). Thư mục con cùng chủ thiếu u+rwx được chmod trước khi xoá.
 """
 
 from __future__ import annotations
@@ -76,8 +77,23 @@ def _verdict(path: Path, st: os.stat_result, real_base: str, cutoff: float) -> t
     return ("", size) if newest <= cutoff else ("mới hơn ngưỡng", 0)
 
 
+def _unlock(path: Path) -> None:
+    """Thêm u+rwx cho mọi thư mục CÙNG CHỦ trong cây (cache module Go quyền 555...) để `rmtree` xoá được; không theo symlink."""
+    stack = [str(path)]
+    while stack:
+        cur = stack.pop()
+        st = os.lstat(cur)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            continue
+        if stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
+            os.chmod(cur, stat.S_IMODE(st.st_mode) | 0o700)
+        with os.scandir(cur) as entries:
+            stack.extend(e.path for e in entries if e.is_dir(follow_symlinks=False))
+
+
 def _remove(path: Path, st: os.stat_result) -> None:
     if stat.S_ISDIR(st.st_mode):
+        _unlock(path)
         shutil.rmtree(path)  # rmtree tự từ chối symlink ở gốc và không đi theo symlink bên trong
     else:
         os.unlink(path)
@@ -120,13 +136,18 @@ def _human(n: int) -> str:
     return f"{size:.1f} {unit}"
 
 
+def _printable(text: str) -> str:
+    """Tên tệp Unix có thể chứa byte không giải mã được (surrogate): in dạng `\\udcff` thay vì văng UnicodeEncodeError."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def render(report: Report, base: Path, prefix: str, dry_run: bool) -> str:
     verb = "sẽ xoá" if dry_run else "đã xoá"
     lines = [f"tmp-clean {base}/{prefix}*: {verb} {len(report.removed)} mục, {_human(report.freed)}"]
     lines += [f"  - {name}" for name in report.removed]
     lines += [f"  bỏ qua {name}: {why}" for name, why in report.skipped]
     lines += [f"  lỗi {name}: {why}" for name, why in report.errors]
-    return "\n".join(lines)
+    return _printable("\n".join(lines))
 
 
 def _nonneg(raw: str) -> int:
@@ -137,8 +158,11 @@ def _nonneg(raw: str) -> int:
 
 
 def project_prefix(core: ModuleType) -> str:
-    """Tiền tố của dự án: `tmp_prefix` ở xt.yaml, vắng/rỗng → `xt-`."""
-    return str(core._xt_keys(core.project_dir()).get(CONFIG_KEY) or PREFIX_DEFAULT)
+    """Tiền tố của dự án: `tmp_prefix` ở xt.yaml. Vắng/rỗng → `xt-` CHỈ ở repo khung; dự án đích (có `.xtemplates/`)
+    → rỗng, tức chưa khai: `xt-` là tiền tố của chính khung nên không tự dọn thay dự án (AUD-HAR-725)."""
+    root = core.project_dir()
+    declared = str(core._xt_keys(root).get(CONFIG_KEY) or "")
+    return declared or ("" if (Path(root) / ".xtemplates").exists() else PREFIX_DEFAULT)
 
 
 def config_error(keys: dict[str, str]) -> str:
@@ -149,6 +173,11 @@ def config_error(keys: dict[str, str]) -> str:
 
 def command(core: ModuleType, args: argparse.Namespace, base: Optional[Path] = None) -> int:
     own = project_prefix(core)
+    if not own:
+        print(
+            f"✗ chưa khai `{CONFIG_KEY}` ở xt.yaml — đặt tiền tố riêng (vd `xw-`; `xt-` là của khung)", file=sys.stderr
+        )
+        return 2
     prefix = own if args.prefix is None else args.prefix
     err = prefix_error(prefix) or (
         f"tiền tố {prefix!r} không phải của dự án này ({CONFIG_KEY}: {own!r}) — chỉ dọn mục của chính dự án"
@@ -159,8 +188,9 @@ def command(core: ModuleType, args: argparse.Namespace, base: Optional[Path] = N
         print(f"✗ {err}", file=sys.stderr)
         return 2
     root = Path(base or tempfile.gettempdir())
-    print(render(clean(root, prefix, args.min_age_minutes, args.dry_run), root, prefix, args.dry_run))
-    return 0
+    report = clean(root, prefix, args.min_age_minutes, args.dry_run)
+    print(render(report, root, prefix, args.dry_run))
+    return 1 if report.errors else 0
 
 
 def add_parsers(sub: Any, core: ModuleType) -> None:

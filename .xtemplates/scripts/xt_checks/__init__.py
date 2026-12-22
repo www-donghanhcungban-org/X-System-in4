@@ -1,6 +1,7 @@
 """Bộ kiểm tĩnh theo loại (ADR-0099): `xt.py static-check <loại> [ĐƯỜNG…]`. Mỗi loại là một module `kind_<tên>.py` có `HELP`,
 `SUFFIXES` (đuôi tệp khi quét thư mục; rỗng = mọi tệp), `OPTS`, tuỳ chọn `SNIFF` (`sniff(text)` hay `sniff(text, opts)`) và
-`NAMES` (tên tệp được nhận khi quét thư mục), và `check(files, opts) -> list[Finding]`. Chỉ stdlib, tất định, chỉ đọc.
+`NAMES` (tên tệp được nhận khi quét thư mục), tuỳ chọn `gather(paths) -> list[Path]` (loại tự chọn tệp thay `collect`), và
+`check(files, opts) -> list[Finding]`. Chỉ stdlib, tất định, chỉ đọc.
 Danh sách `KINDS` là tường minh (không tự dò module) để test kiểm được và zipapp không phụ thuộc cách quét gói."""
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ KINDS: tuple[str, ...] = (
     "eval-evidence",
     "eval-report",
     "i18n",
+    "invisible-chars",
     "llms-txt",
     "motion",
     "nfc",
@@ -148,19 +150,42 @@ def _sniffed(sniff: Callable[[str], bool], path: Path) -> bool:
     return head is None or sniff(head)
 
 
+def _walk_error(error: OSError, root: str) -> None:
+    """`onerror` của `os.walk`: thư mục con không đọc được là lỗi dùng (exit 2), không bỏ im lặng (AUD-HAR-597). Thư mục
+    con biến mất giữa lúc liệt kê và lúc vào (đua với tiến trình khác) được bỏ qua như tệp biến mất; thư mục gốc thì không."""
+    if isinstance(error, FileNotFoundError) and error.filename != root:
+        return
+    raise CheckError(f"{error.filename}: không đọc được thư mục ({error.strerror})")
+
+
+def _mode(path: Path) -> int | None:
+    """Kiểu của mục gặp khi quét qua `lstat` (không theo liên kết, không mở FIFO/thiết bị). Liên kết tượng trưng là lỗi dùng
+    như khi nêu đích danh (AUD-HAR-597). Mục biến mất giữa lúc liệt kê và lúc kiểm (đua với tiến trình khác) → None; lỗi
+    khác (vd thư mục có quyền đọc mà không có quyền duyệt `x`) → `CheckError`, không phải "0 tệp, đạt"."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise CheckError(f"{path}: không đọc được ({error.strerror})") from error
+    if stat.S_ISLNK(mode):
+        raise CheckError(f"{path}: liên kết tượng trưng — từ chối")
+    return mode
+
+
 def _walk(folder: Path, suffixes: tuple[str, ...], only: frozenset[str] | None = None) -> list[Path]:
     found: list[Path] = []
-    for here, dirs, names in os.walk(folder, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not Path(here, d).is_symlink())
+    root = os.fspath(folder)
+    for here, dirs, names in os.walk(root, onerror=lambda error: _walk_error(error, root), followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in dirs:
+            _mode(Path(here, name))
         for name in sorted(names):
             path = Path(here, name)
             if (suffixes and path.suffix.lower() not in suffixes) or (only is not None and name not in only):
                 continue
-            try:
-                regular = stat.S_ISREG(os.lstat(path).st_mode)  # lstat: liên kết và FIFO/thiết bị bị bỏ, không mở chúng
-            except OSError:  # tệp biến mất giữa lúc liệt kê và lúc kiểm (đua với tiến trình khác)
-                continue
-            if regular:
+            mode = _mode(path)
+            if mode is not None and stat.S_ISREG(mode):
                 found.append(path)
     return found
 
@@ -173,8 +198,8 @@ def collect(
 ) -> list[Path]:
     """Tệp cần kiểm theo thứ tự ổn định: tệp nêu đích danh (bất kể đuôi, tên) và tệp trong thư mục có đuôi khớp. Khi quét
     thư mục, `names` (nếu có) chỉ giữ tệp đúng tên (`llms-txt` không kiểm mọi `.txt`), `sniff` (nếu có) giữ lại tệp mang
-    dấu hiệu đúng định dạng — nên `sbom` không báo mọi `.json` của repo (rà #776). Liên kết tượng trưng hoặc đường dẫn
-    không có → `CheckError` (không âm thầm bỏ qua đích người dùng đã nêu)."""
+    dấu hiệu đúng định dạng — nên `sbom` không báo mọi `.json` của repo (rà #776). Liên kết tượng trưng (nêu đích danh hay
+    gặp khi quét), thư mục con không đọc được hoặc đường dẫn không có → `CheckError` (không âm thầm bỏ qua, AUD-HAR-597)."""
     out: list[Path] = []
     for raw in paths:
         path = Path(raw)
@@ -241,7 +266,11 @@ def run_report(kind: str, paths: list[str], opts: dict[str, str]) -> CheckReport
     """Chạy loại `kind` trên `paths`; kết quả sắp theo (đường dẫn, dòng, mã)."""
     module = load(kind)
     validate_opts(module, opts)
-    files = collect(paths, module.SUFFIXES, sniff_for(module, opts), getattr(module, "NAMES", None))
+    gather: Callable[[list[str]], list[Path]] | None = getattr(module, "gather", None)
+    if gather is not None:  # loại tự chọn tệp (vd `invisible-chars` đọc `git ls-files`)
+        files = gather(paths)
+    else:
+        files = collect(paths, module.SUFFIXES, sniff_for(module, opts), getattr(module, "NAMES", None))
     report: CheckReport
     if hasattr(module, "check_report"):
         report = module.check_report(files, opts)

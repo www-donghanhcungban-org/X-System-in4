@@ -38,7 +38,7 @@ def load_shard_weights(path: Path) -> Dict[str, float]:
 
 def shard_plan(ids: Iterable[str], weights: Dict[str, float], n: int) -> List[List[str]]:
     """Phân hoạch xác định `ids` thành `n` shard bằng tham lam LPT: sắp giảm dần theo trọng số (hoà → theo id), mỗi id
-    vào shard có tổng nhẹ nhất (hoà → chỉ số nhỏ nhất). Id không có trong `weights` lấy trung vị của file (file rỗng →
+    vào shard nhẹ nhất (hoà → ít ID, rồi chỉ số nhỏ nhất). Id thiếu trọng số lấy trung vị của file (file rỗng →
     `SHARD_DEFAULT_WEIGHT`). Mọi shard tính cùng phân hoạch từ cùng đầu vào; chênh lệch tổng giữa hai shard bất kỳ
     ≤ trọng số lớn nhất (tính chất của lập lịch tham lam)."""
     default = statistics.median(weights.values()) if weights else SHARD_DEFAULT_WEIGHT
@@ -46,7 +46,7 @@ def shard_plan(ids: Iterable[str], weights: Dict[str, float], n: int) -> List[Li
     loads = [0.0] * n
     shards: List[List[str]] = [[] for _ in range(n)]
     for t in order:
-        k = min(range(n), key=lambda j: (loads[j], j))
+        k = min(range(n), key=lambda j: (loads[j], len(shards[j]), j))
         loads[k] += weights.get(t, default)
         shards[k].append(t)
     # Giữ thứ tự LPT trong từng shard để xargs -P khởi chạy lớp lâu nhất trước.

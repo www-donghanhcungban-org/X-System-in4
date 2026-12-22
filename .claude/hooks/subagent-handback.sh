@@ -4,14 +4,15 @@
 # `last_assistant_message` của SubagentStop chỉ là lời kết (tài liệu hooks, đọc 2026-12-04). Hook này lưu báo cáo của
 # `executor`/`executor-deep` để `subagent-stop.sh` kiểm đúng chỗ. Lưu ở `<tempdir>/xt-handback-<uid>/` (thư mục 700 của
 # chính người dùng, symlink/chủ khác/quyền rộng → bỏ qua), tệp 600 tên = sha256(session_id, agent_id), ghi nguyên tử;
-# `subagent-stop.sh` đọc rồi xoá. Không in gì, luôn exit 0; payload rác, thiếu `agent_id`, lỗi ghi, thiếu python3 → bỏ
-# qua (fail-open: SubagentStop rơi về `last_assistant_message`).
+# `subagent-stop.sh` đọc rồi xoá. Bản ghi kèm `tool_use_id` và giờ lưu `saved_at` để `subagent-stop.sh` nhận ra báo cáo
+# cũ của lần chạy trước cùng `agent_id` (SubagentStop không chạy để dọn, rồi resume — T-5277). Không in gì, luôn exit 0;
+# payload rác, thiếu `agent_id`, lỗi ghi, thiếu python3 → bỏ qua (fail-open: SubagentStop rơi về `last_assistant_message`).
 set -uo pipefail
 
 payload="$(cat)"
 command -v python3 >/dev/null 2>&1 || exit 0
 printf '%s' "$payload" | python3 -I -S -B -c '
-import hashlib, json, os, stat, sys, tempfile
+import hashlib, json, os, stat, sys, tempfile, time
 
 EXECUTORS = {"executor", "executor-deep"}
 
@@ -37,7 +38,10 @@ key = hashlib.sha256((str(session or "") + "\0" + agent).encode()).hexdigest()
 fd, tmp = tempfile.mkstemp(dir=base, prefix=".tmp-")
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"message": msg}, fh, ensure_ascii=False)
+        rec = {"message": msg, "saved_at": time.time()}
+        if isinstance(d.get("tool_use_id"), str) and d["tool_use_id"]:
+            rec["tool_use_id"] = d["tool_use_id"]
+        json.dump(rec, fh, ensure_ascii=False)
     os.replace(tmp, os.path.join(base, key + ".json"))
 except BaseException:
     os.unlink(tmp)

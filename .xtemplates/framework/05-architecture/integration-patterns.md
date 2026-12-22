@@ -3,7 +3,7 @@ title: Tích hợp: đồng bộ/bất đồng bộ, idempotency, outbox, saga, 
 kind: module
 prefix: ARC-INT
 applies_to: [web-app, api-service, ai-agent, agentic-system, data-ml, monorepo, blockchain]
-updated: 2026-10-14
+updated: 2026-12-18
 ---
 
 # Tích hợp: đồng bộ/bất đồng bộ, idempotency, outbox, saga, webhook
@@ -43,12 +43,13 @@ updated: 2026-10-14
 | Gửi sự kiện cho bên ngoài | Webhook đi theo cùng chuẩn, lịch retry backoff + jitter nhiều ngày | Đối tác cần batch → file/API batch |
 | Nhiều consumer, replay lịch sử | **Event stream** (log có offset) | Chỉ một consumer, không cần replay → hàng đợi thường |
 
-Khoá idempotency: header `Idempotency-Key` theo Internet-Draft `draft-ietf-httpapi-idempotency-key-header-07`
-(**đã expired** 2025-10/2026-04, chưa là RFC — dùng như quy ước de-facto, ghi rõ trong hợp đồng API).
+Khoá idempotency: header `Idempotency-Key` theo Internet-Draft `draft-ietf-httpapi-idempotency-key-header-09`
+(2026-11-21, còn hiệu lực tới 2027-05-25, chưa là RFC — dùng như quy ước de-facto, ghi rõ trong hợp đồng API).
+Bản nháp định giá trị là một String của Structured Fields (RFC 9651), tức có ngoặc kép; nhiều API đang chạy nhận dạng trần.
 
 ## Checklist
 
-- [ ] `ARC-INT-001` **MUST** Mọi endpoint/handler tạo hoặc ghi có tác động (POST, lệnh, job) nhận khoá idempotency và trả cùng kết quả cho cùng khoá trong cửa sổ lưu. → Kiểm: test gửi 2 request cùng `Idempotency-Key` → 1 bản ghi/1 giao dịch, response thứ hai bằng response đầu; bảng/khoá lưu idempotency có TTL. · Nguồn: RFC 9110 §9.2.2 · draft-ietf-httpapi-idempotency-key-header-07
+- [ ] `ARC-INT-001` **MUST** Mọi endpoint/handler tạo hoặc ghi có tác động (POST, lệnh, job) nhận khoá idempotency và trả cùng kết quả cho cùng khoá trong cửa sổ lưu. → Kiểm: test gửi 2 request cùng `Idempotency-Key` → 1 bản ghi/1 giao dịch, response thứ hai bằng response đầu; bảng/khoá lưu idempotency có TTL. · Nguồn: RFC 9110 §9.2.2 · draft-ietf-httpapi-idempotency-key-header-09
 - [ ] `ARC-INT-002` **MUST@L** Khoá idempotency dẫn xuất từ id nghiệp vụ hoặc do client sinh (UUID), gắn với chủ thể (user/tenant); khoá khác payload → trả lỗi, không ghi đè (HTTP: 422; mã lỗi đầy đủ ở [`BE-API-008`](../08-backend/api-design.md)). → Kiểm: test cùng khoá + payload khác → lỗi; khoá của user A không dùng được cho user B. · Nguồn: khung cũ spec §C2-FR-05/§C3-FR-04 (`git show 1b80fe4:docs/specs/AI-HARNESS-AND-COMPANY-SPEC.md`)
 - [ ] `ARC-INT-003` **MUST** Thay đổi dữ liệu và việc phát sự kiện/tác động phụ được ghi trong **cùng một transaction** qua bảng outbox; không gọi broker/HTTP bên trong transaction. → Kiểm: grep không có client broker/HTTP trong khối transaction; test tắt broker → bản ghi outbox vẫn tạo và được gửi sau khi broker lên. · Nguồn: microservices.io Transactional outbox
 - [ ] `ARC-INT-004` **MUST@L** Bảng outbox có tối thiểu `id` (UUID), `aggregate_type`, `aggregate_id`, `event_type`, `payload`, `created_at`, trạng thái/`published_at`; thứ tự phát theo `aggregate_id`. → Kiểm: migration tạo bảng với các cột đó; test hai sự kiện cùng aggregate đến consumer đúng thứ tự. · Nguồn: Debezium outbox event router (cột mặc định)
@@ -104,7 +105,7 @@ Khoá idempotency: header `Idempotency-Key` theo Internet-Draft `draft-ietf-http
 - Azure Architecture Center — Saga (compensable/pivot/retryable, anomalies & countermeasures), ms.date 2025-02-25: <https://learn.microsoft.com/en-us/azure/architecture/patterns/saga> — xác minh 2026-10-13.
 - Standard Webhooks spec v1.0.0 (headers, HMAC-SHA256 `v1`, timestamp tolerance, retry schedule, 410/429/`retry-after`): <https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md> — xác minh 2026-10-13.
 - RFC 9110 §9.2.2 Idempotent Methods: <https://www.rfc-editor.org/rfc/rfc9110.html> — xác minh 2026-10-13.
-- IETF Internet-Draft `draft-ietf-httpapi-idempotency-key-header-07` (expired; header `Idempotency-Key`): <https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/> — xác minh 2026-10-13.
+- IETF Internet-Draft `draft-ietf-httpapi-idempotency-key-header-09` (2026-11-21, hết hạn 2027-05-25, chưa là RFC; header `Idempotency-Key` là String của Structured Fields theo RFC 9651; 400/422/409 ở mức SHOULD; thời hạn lưu khoá do tài nguyên tự công bố): <https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/> — xác minh 2026-12-18.
 - Debezium 3.7 (stable) — Outbox Event Router: <https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html> — xác minh 2026-10-13.
 - Temporal CLI 1.9.1 MIT: <https://formulae.brew.sh/api/formula/temporal.json>; toxiproxy 2.12.0 MIT: <https://formulae.brew.sh/api/formula/toxiproxy.json> — xác minh 2026-10-13. Restate/Inngest/DBOS: phiên bản **(chưa xác minh)**.
 - Catalog `www-donghanhcungban-org/stored` 21 §5 (durable execution), 21 §8 và 23 §4.5 (outbox/lease/fencing/`outcome_unknown`, Sales-Hunter ADR-0010), 23 §4.1 (SePay VietQR HMAC + idempotent), đọc 2026-10-13.

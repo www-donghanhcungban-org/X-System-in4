@@ -43,7 +43,7 @@ Lệnh:
                                 License gói đã cài của file requirements ghim (mặc định requirements-dev.txt) đối chiếu
                                 allowlist license-allow.json; vi phạm/ngoại lệ quá hạn → exit 1 (BASE-DEP-005).
   static-check KIND [PATH…] [--opt K=V]… [--json]
-                                Kiểm tĩnh theo loại (gói xt_checks, ADR-0099): nfc credits tokens motion trace ac-trace sbom vex pii-vn i18n dedup-leak srm llms-txt design-evidence design-outcome eval-report eval-evidence; 0 sạch,
+                                Kiểm tĩnh theo loại (gói xt_checks, ADR-0099): nfc credits tokens motion trace ac-trace sbom vex pii-vn i18n invisible-chars dedup-leak srm llms-txt design-evidence design-outcome eval-report eval-evidence; 0 sạch,
                                 1 có phát hiện, 2 dùng sai.
   progress-check [FILE]         PROGRESS.md: ≤ 8 800 ký tự (dòng 1 + mục ưu tiên > 5 000: cảnh báo), đúng 4 mục, SHA ở Bàn giao phiên là tổ tiên HEAD và có trên nhánh chính.
   prompt-assets-scan [PATH…] [--exempt F] [--patterns F] [--json]
@@ -60,6 +60,7 @@ Lệnh:
   feedback collect [--blueprint F]  Gom MUST bị miễn và lý do autopilot bị chặn thành FB-NNN (không trùng).
   feedback list [DIR] [--json]  Liệt kê phản hồi.
   feedback aggregate --from DỰ_ÁN=GỐC_REPO|THƯ_MỤC ... [--json]  Gộp phản hồi theo (loại, ID), đánh dấu đủ ngưỡng sửa.
+  feedback enforce [check|run|revert] [--report F] [--only ENF-NNN] [--json]  Kiểm báo cáo lỗi lịch sử đã sửa; chạy regression/gỡ sửa.
   registry [--file F] [--json] [--today D] [--strict]  Kiểm phiên bản và hạn ngoại lệ ở docs/ops/registry.json.
   release-sign --note TEXT [--file F]  Agent ký §5 GO-NO-GO khi được cấu hình và đã qua cổng (ADR-0074).
   deploy status [--env E] [--json]  Đọc sổ triển khai (ADR-0077).
@@ -114,6 +115,7 @@ import types
 import unicodedata
 import urllib.parse
 import zipfile
+import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from graphlib import TopologicalSorter
@@ -139,6 +141,7 @@ from typing import (
 
 if TYPE_CHECKING:
     from xt_merge_intent import RepoTarget
+    from xt_rethink import Limit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_FRAMEWORK = (SCRIPT_DIR.parent / "framework").resolve()
@@ -165,7 +168,7 @@ def artifact_member(name: str) -> Optional[bytes]:
     try:
         with zipfile.ZipFile(SCRIPT_DIR) as z:
             return z.read(name)
-    except (OSError, KeyError, zipfile.BadZipFile):  # mục hỏng (sai CRC) hay zip đổi giữa chừng: như không có
+    except (OSError, KeyError, zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError):  # mục hỏng (842)
         return None
 
 
@@ -737,18 +740,24 @@ def _check_refs(docs: List[Doc], ids: Dict[str, str]) -> List[str]:
 
 
 # Không phân biệt hoa/thường: bảng stack của hồ sơ ghi "Xác minh ngày …" đầu câu (AUD-DOC-216).
-VERIFIED_AT_RE = re.compile(r"xác minh(?: lại)?[^\d\n]{0,12}(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+# "đọc"/"rà YYYY-MM-DD" cũng là ngày xác minh nguồn (AUD-DOC-228); nhóm 1 khác rỗng = phủ định ("chưa đọc lại …",
+# "403 khi đọc lại …"): không phải ngày xác minh, bên gọi bỏ qua.
+VERIFIED_AT_RE = re.compile(
+    r"(?:\b(chưa|không|403)[\s*_]+(?:(?:được|thể|từng|ai|khi)[\s*_]+)*)?\b(?:xác minh|đọc|rà)\b(?: lại)?"
+    r"(?:(?!\b(?:xác minh|đọc|rà|chưa|không)\b)[^\d\n]){0,12}(\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
 
 
 def stale_verifications(root: Path, days: int, today: _dt.date) -> List[Tuple[str, str]]:
-    """(vị trí, ngày) của mọi "xác minh YYYY-MM-DD" cũ hơn `days` ngày so với `today` (AUD-DOC-177) — nguồn cần tra lại."""
+    """(vị trí, ngày) của mọi "xác minh/đọc/rà YYYY-MM-DD" cũ hơn `days` ngày so với `today` (AUD-DOC-177) — nguồn cần tra lại."""
     docs, _ = load_docs(root)
     out: List[Tuple[str, str]] = []
     for d in docs:
         for n, line in _lines_outside_fences(d.body, d.body_offset + 1):
-            for day in VERIFIED_AT_RE.findall(line):
+            for denied, day in VERIFIED_AT_RE.findall(line):
                 with contextlib.suppress(ValueError):
-                    if (today - _dt.date.fromisoformat(day)).days > days:
+                    if not denied and (today - _dt.date.fromisoformat(day)).days > days:
                         out.append((f"{d.rel}.md:{n}", day))
     return out
 
@@ -1622,7 +1631,7 @@ def _link_value(group: str, pos: int) -> str:
     return (value[: nxt.start()] if nxt else value).strip(" ,`")
 
 
-PLAN_LINK_LOOSE_RE = re.compile(r"\b(?:sau|files)(?::|\s+T-\d)", re.I)  # `SAU:`, `Files:`, `sau T-1` — gần đúng khoá
+PLAN_LINK_LOOSE_RE = re.compile(r"\b(?:sau|files)(?::|\s+T-\d)|\bafter\s*:\s*T-\d", re.I)  # `SAU:`, `after: T-1`
 PLAN_TAG_LOOSE_RE = re.compile(r"\b(topo|exec)\s*:\s*[\w-]*", re.I)  # `Topo: Parallel`, `topo : x`, `exec: Deep`…
 PLAN_CODE_SPAN_RE = re.compile(r"`[^`]*`")  # span backtick trong tiêu đề/ghi chú — chữ trích, không phải thẻ
 
@@ -1647,6 +1656,10 @@ def _loose_link_keys(group: str) -> List[str]:
 
 
 def _plan_link_parse(head: str) -> Tuple[Dict[str, List[str]], List[str]]:
+    """(`{sau, files}`, ghi chú không đọc được) của `(sau: T-A, T-B; files: p1, p2)` trong phần mô tả task (T-1511,
+    AUTO-01): `sau` = dependency TRONG PLAN (ID task), `files` = phạm vi ghi. Khoá ở bất kỳ đâu trong nhóm ngoặc
+    (`(S-001, sau: T-001)`), giá trị tới `;`/`)` cùng cấp hoặc khoá kế (`files: b (c).py` giữ nguyên); phần khác
+    (`REC-01`, `cần: …`) bị bỏ qua. Ghi chú không đọc được: không có ID T-NNN, danh sách rỗng, ngoặc không đóng."""
     out: Dict[str, List[str]] = {"sau": [], "files": []}
     bad: List[str] = []
     groups, unclosed = _paren_groups(head)
@@ -1663,18 +1676,6 @@ def _plan_link_parse(head: str) -> Tuple[Dict[str, List[str]], List[str]]:
         bad += _loose_link_keys(group)
     bad += [unclosed.strip()] if unclosed and PLAN_LINK_KEY_RE.search(unclosed) else []
     return {k: list(dict.fromkeys(v)) for k, v in out.items()}, bad
-
-
-def plan_links(head: str) -> Dict[str, List[str]]:
-    """`(sau: T-A, T-B; files: p1, p2)` trong phần mô tả task (T-1511, AUTO-01): `sau` = dependency TRONG PLAN (ID task),
-    `files` = phạm vi ghi. Khoá ở bất kỳ đâu trong nhóm ngoặc (`(S-001, sau: T-001)`, `(sau: T-1, files: a.py)`), giá
-    trị tới `;`/`)` cùng cấp hoặc khoá kế (`files: b (c).py` giữ nguyên); phần khác (`REC-01`, `cần: …`) bị bỏ qua."""
-    return _plan_link_parse(head)[0]
-
-
-def plan_link_problems(head: str) -> List[str]:
-    """Ghi chú `sau:`/`files:` trong ngoặc mà không đọc ra gì (không có ID T-NNN, danh sách rỗng, ngoặc không đóng)."""
-    return _plan_link_parse(head)[1]
 
 
 def plan_bad_links(tasks: List[Dict[str, Any]]) -> Dict[str, List[str]]:
@@ -2074,45 +2075,39 @@ def _verdict_task(
 ) -> Optional[Dict[str, Any]]:
     """Một task trong PLAN: chưa làm → continue (trừ khi đang chờ người); đã tick mà thiếu/lệch/cũ bằng chứng → verify;
     bỏ `[~]` phải ghi lý do; ổn thì None. `started`: lúc `loop init` — bằng chứng cũ hơn là của vòng trước (PLAN cũ)."""
-    if t["state"] == " " and t["id"] in deferred:
-        return None
+    i = t["id"]
     if t["state"] == " ":
-        return {"verdict": "continue", "task": t["id"], "reason": f"làm task {t['id']}: {t['title']}"}
+        return None if i in deferred else {"verdict": "continue", "task": i, "reason": f"làm task {i}: {t['title']}"}
     if t["state"] != "x":
-        if PLAN_SKIP_RE.search(t["rest"]):
-            return None
-        return {"verdict": "verify", "task": t["id"], "reason": f"task {t['id']} bỏ `[~]` mà không ghi `— Bỏ: <lý do>`"}
-    ev = read_evidence(t["id"], base)
+        return None if PLAN_SKIP_RE.search(t["rest"]) else _verify(i, f"task {i} bỏ `[~]` mà không ghi `— Bỏ: <lý do>`")
+    ev = read_evidence(i, base)
     if ev is not None and _evidence_before(ev, started):
-        return {
-            "verdict": "verify",
-            "task": t["id"],
-            "reason": f"bằng chứng {t['id']} có từ trước lần loop init này (vòng/PLAN trước) — chạy lại loop record",
-        }
-    odd = _evidence_time_problem(ev)
+        return _verify(i, f"bằng chứng {i} có từ trước lần loop init này (vòng/PLAN trước) — chạy lại loop record")
+    odd = _evidence_time_problem(ev) or _evidence_v2_problem(t, base, ev)  # nơi tiêu thụ tick (T-5416, DE-I05)
     if odd:
-        return {"verdict": "verify", "task": t["id"], "reason": f"bằng chứng {t['id']} {odd} — chạy lại loop record"}
+        return _verify(i, f"bằng chứng {i} {odd} — chạy lại loop record")
     if ev is None or ev.get("exit_code") != 0:
-        return {
-            "verdict": "verify",
-            "task": t["id"],
-            "reason": f"task {t['id']} đã tick nhưng chưa có bằng chứng xanh — chạy: xt.py loop record --task {t['id']} -- <lệnh kiểm>",
-        }
+        return _verify(
+            i, f"task {i} đã tick nhưng chưa có bằng chứng xanh — chạy: xt.py loop record --task {i} -- <lệnh kiểm>"
+        )
     if not t["gate"]:
-        return {
-            "verdict": "verify",
-            "task": t["id"],
-            "reason": f"task {t['id']} không có Gate máy kiểm — thêm `Gate:` + lệnh trong backtick vào PLAN rồi `loop record`",
-        }
-    if ev.get("cmd_sha256") != cmd_sha256(t["gate"]) and not same_command(
-        ev.get("cmd") or "", redact(t["gate"])
-    ):  # bằng chứng lưu lệnh đã che bí mật; dấu vân tay khớp nguyên văn thì không cần so ngữ nghĩa (T-1502)
-        return {
-            "verdict": "verify",
-            "task": t["id"],
-            "reason": f"task {t['id']} khai Gate `{t['gate']}` nhưng bằng chứng chạy lệnh khác",
-        }
+        return _verify(
+            i, f"task {i} không có Gate máy kiểm — thêm `Gate:` + lệnh trong backtick vào PLAN rồi `loop record`"
+        )
+    # bằng chứng lưu lệnh đã che bí mật; dấu vân tay khớp nguyên văn thì không cần so ngữ nghĩa (T-1502)
+    if ev.get("cmd_sha256") != cmd_sha256(t["gate"]) and not same_command(ev.get("cmd") or "", redact(t["gate"])):
+        return _verify(i, f"task {i} khai Gate `{t['gate']}` nhưng bằng chứng chạy lệnh khác")
     return None
+
+
+def _verify(task: str, reason: str) -> Dict[str, Any]:
+    return {"verdict": "verify", "task": task, "reason": reason}
+
+
+def _evidence_v2_problem(t: Dict[str, Any], base: Path, ev: Optional[Dict[str, Any]]) -> str:
+    """Nguồn, schema, task, revision của evidence (`xt_evidence`, T-5416); bộ cài thiếu mô-đun → luật cũ ('')."""
+    ext = addon("evidence")
+    return str(ext.task_problem(sys.modules[__name__], base, t, ev)) if ext and ev is not None else ""
 
 
 def _checked_plan(plan: Path) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
@@ -2354,6 +2349,7 @@ def cmd_sha256(cmd: str) -> str:
 # ghi, `req_rev` = sha256[:16] đoạn spec của task (trước `Gate:`), `files_digest` = sha256 cây các đường dẫn trong
 # `scope` lúc BẮT ĐẦU chạy Gate (task không khai `files:` / đọc lỗi → None: không có gì để giữ, verify luôn chạy lại).
 EVIDENCE_V2_KEYS = ("cmd_sha256", "scope", "req_rev", "files_digest")
+EVIDENCE_SCHEMA = 2  # dấu schema recorder ghi từ T-5416 (vắng = v2 trước đó); bản khác → `xt_evidence` không nhận
 DIGEST_SKIP_PARTS = frozenset({".git", ".autopilot", "__pycache__"})  # sinh ra khi chạy, không phải đầu vào
 
 
@@ -2442,7 +2438,7 @@ def evidence_stale(t: Dict[str, Any], base: Path) -> str:
         ("task không khai `files:` — không có digest để giữ", lambda: not t["files"]),
         ("file trong phạm vi đổi (files_digest)", lambda: _digest_changed(base, t["files"], got["files_digest"])),
     ]
-    return next((why for why, bad in checks if bad()), "")
+    return next((why for why, bad in checks if bad()), "") or _evidence_v2_problem(t, base, got)
 
 
 def _record_timeout() -> Optional[int]:
@@ -2503,7 +2499,7 @@ def _load_guard(path: Path) -> Any:
 
 def _guard_decide(mod: Any, cmd_str: str, base: Path, strict: bool) -> Dict[str, Any]:
     """Guard không nạp được hoặc xử lý lỗi cũng hỏng → chặn (ADR-0054). Guard đã nạp mà ném lỗi lúc kiểm →
-    `_failure_decision` khỏe của nó (merge/`gh api` hỏi → bị chặn; lệnh khác cho qua — ADR-0002)."""
+    `_failure_decision` khỏe của nó (merge/`gh api` hỏi, lệnh xoá/ghi tệp → bị chặn; lệnh khác cho qua — ADR-0002)."""
     closed = {"decision": "deny", "reason": "guard không hoạt động — khôi phục bằng install.py rồi chạy lại"}
     if mod is None:
         return closed
@@ -2786,12 +2782,6 @@ def test_select_plan(root: Path, tests_dir: str, files: Sequence[str]) -> Option
     return {t: set(parts[t][1]) - cls for t, cls in chosen.items()}
 
 
-def test_select(root: Path, tests_dir: str, files: Sequence[str]) -> Optional[List[str]]:
-    """File test (POSIX, theo gốc) có lớp/phần liên quan tới `files`; None = chạy cả suite."""
-    plan = test_select_plan(root, tests_dir, files)
-    return None if plan is None else sorted(plan)
-
-
 def _unittest_pkg(tests_dir: str) -> str:
     """Tiền tố gói của id lớp test (`tests/` → `tests.`; `.` → rỗng)."""
     return "".join(f"{part}." for part in Path(posixpath.normpath(tests_dir)).parts)
@@ -2878,7 +2868,7 @@ def cmd_test_select(args: argparse.Namespace) -> int:
 
 
 def _stdin_ids() -> List[str]:
-    return sorted({ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()})
+    return sorted({ln.removesuffix("\r") for ln in sys.stdin.read().split("\n") if ln.strip()})
 
 
 def cmd_test_shard_plan(args: argparse.Namespace) -> int:
@@ -3077,26 +3067,18 @@ def tree_hash(
     return h.hexdigest(), bool(diff or names)
 
 
-def _verify_gates(base: Path, tasks: List[Dict[str, Any]], timeout: int, run_all: bool) -> List[Dict[str, Any]]:
+def _verify_gates(base: Path, tasks: List[Dict[str, Any]], timeout: int, run_all: bool, jobs: int = 1) -> List[Any]:
     """Gate của task `[x]`, một lần mỗi lệnh: chạy lại khi `run_all` hoặc evidence v2 của MỘT task dùng lệnh đó không còn
-    khớp (`evidence_stale`); mọi task cùng lệnh đều khớp → giữ (`kept`, exit 0 của evidence) — AUTO-02, T-1513."""
+    khớp (`evidence_stale`); mọi task cùng lệnh đều khớp → giữ (`kept`, exit 0 của evidence) — AUTO-02, T-1513. Các nhóm
+    chạy cùng lúc trên `jobs` luồng, kết quả và dòng in theo thứ tự nhóm (`xt_verify_pool`, T-5335)."""
+    from xt_verify_pool import verify_groups
+
     why = {t["id"]: "--all" if run_all else evidence_stale(t, base) for t in tasks}
     groups: Dict[Tuple[bool, str], List[Dict[str, Any]]] = {}
     for t in tasks:
         groups.setdefault(_gate_command_key(t["gate"]), []).append(t)
-    results: List[Dict[str, Any]] = []
-    for group in groups.values():
-        t = group[0]
-        reason = next((why[task["id"]] for task in group if why[task["id"]]), "")
-        if not reason:
-            results.append({"task": t["id"], "gate": t["gate"], "exit_code": 0, "kept": True, "output_tail": ""})
-            print(f"[xt] verify {t['id']}: giữ — evidence v2 khớp lệnh, phạm vi, yêu cầu, digest file")
-            continue
-        code, out = run_gate_shell(t["gate"], base, timeout)
-        tail = redact_tail(out, 20)
-        results.append({"task": t["id"], "gate": t["gate"], "exit_code": code, "rerun": reason, "output_tail": tail})
-        print(f"[xt] verify {t['id']}: exit {code} ({reason})")
-    return results
+    run, tail = (lambda gate: run_gate_shell(gate, base, timeout)), (lambda out: redact_tail(out, 20))
+    return verify_groups(list(groups.values()), why, run, tail, jobs)
 
 
 def loop_verify(base: Optional[Path] = None, run_all: bool = False) -> int:
@@ -3105,14 +3087,16 @@ def loop_verify(base: Optional[Path] = None, run_all: bool = False) -> int:
     `.autopilot/verified.json` kèm dấu vân tay cây. Stop hook chỉ nhận `done` khi file này xanh, khớp cây và
     `mode == "all"` (verify một phần chỉ dùng giữa vòng — D-084): bắt cả
     bằng chứng sửa tay lẫn task sau làm hỏng Gate của task trước."""
+    from xt_verify_pool import verify_jobs
+
     base = base or project_dir()
-    if (timeout := _record_timeout()) is None:
+    if (timeout := _record_timeout()) is None or (jobs := verify_jobs()) is None:
         return 2
     st = read_state(base) or {}
     plan = base / st.get("plan", "docs/autopilot/PLAN.md")
     tasks = [t for t in parse_plan(plan) if t["state"] == "x" and t["gate"]] if plan.exists() else []
     before = tree_fingerprint(base)
-    results = _verify_gates(base, tasks, timeout, run_all)
+    results = _verify_gates(base, tasks, timeout, run_all, jobs)
     checks = _verify_blueprint(base, st, timeout)
     floor = gate_floor_issues(base)
     for issue in floor:
@@ -3168,17 +3152,17 @@ def _close_batch(base: Path) -> None:
 
 
 def _verify_floor(base: Path, gates: List[Dict[str, Any]], timeout: int) -> List[Dict[str, Any]]:
-    """Chạy lệnh sàn Gate đã khai (LOOP-HARNESS-023), trừ lệnh trùng Gate vừa chạy: [{"key","cmd","exit_code","output_tail"}]."""
+    """Chạy lệnh sàn Gate đã khai (LOOP-HARNESS-023) trừ lệnh trùng Gate vừa chạy, giữ mọi ô CPU (T-5339): [{"key",…}]."""
+    from xt_verify_pool import whole_machine
+
+    todo = [(k, c) for k, c in gate_floor_commands(base) if not any(same_command(c, r["gate"]) for r in gates)]
+    todo = [(k, c) for i, (k, c) in enumerate(todo) if not any(same_command(c, p) for _, p in todo[:i])]
     out: List[Dict[str, Any]] = []
-    for key, cmd in gate_floor_commands(base):
-        if any(same_command(cmd, r["gate"]) for r in gates) or any(same_command(cmd, r["cmd"]) for r in out):
-            continue
-        code, text = run_gate_shell(cmd, base, timeout)
-        tail = redact_tail(text, 20)
-        out.append({"key": key, "cmd": cmd, "exit_code": code, "output_tail": tail})
-        print(f"[xt] verify sàn Gate `{key}`: exit {code}")
-    for r in out:
-        r["cmd"] = redact(r["cmd"])
+    with whole_machine(bool(todo)):
+        for key, cmd in todo:
+            code, text = run_gate_shell(cmd, base, timeout)
+            out.append({"key": key, "cmd": redact(cmd), "exit_code": code, "output_tail": redact_tail(text, 20)})
+            print(f"[xt] verify sàn Gate `{key}`: exit {code}")
     return out
 
 
@@ -3258,6 +3242,21 @@ def addon(name: str) -> Any:
     return sys.modules.get(f"xt_{name}") if sibling_exists(f"xt_{name}.py") else None
 
 
+def _diagnostics() -> Any:
+    """Khối `diagnostics` của `--json` (`xt_diagnostics`, T-5420); bộ cài thiếu → None, JSON như trước."""
+    return addon("diagnostics")
+
+
+def _plan_label(st: Dict[str, Any]) -> str:
+    return str(st.get("plan") or "docs/autopilot/PLAN.md")
+
+
+def _json_failure(args: argparse.Namespace, code: str, path: str, expected: str, actual: str) -> None:
+    """Đường lỗi (thoát 2) của lệnh có `--json`: thêm tài liệu chẩn đoán ở stdout; stderr và mã thoát do nơi gọi giữ."""
+    if getattr(args, "json", False) and (dg := _diagnostics()):
+        print(json.dumps(dg.failure(code, path, expected, actual, redact_feedback), ensure_ascii=False))
+
+
 def loop_record(
     task: str, cmd: List[str], base: Optional[Path] = None, executor: Optional[str] = None, tick: bool = True
 ) -> int:
@@ -3297,6 +3296,7 @@ def loop_record(
     code, out = (code or 1, f"{out}\n{scope['red']}") if scope and scope["red"] else (code, out)
     ev: Dict[str, Any] = {
         "task": task,
+        "schema": EVIDENCE_SCHEMA,
         "cmd": redact(cmd_str),
         "cmd_sha256": cmd_sha256(cmd_str),
         **meta,
@@ -3338,7 +3338,7 @@ def loop_record(
 # Sổ lát (SPEC-slice-ledger, T-4009): mỗi lát một tệp JSONL chỉ nối thêm trong `.autopilot/slices/` (trạng thái máy theo
 # checkout như `runs.jsonl` — D-549: không làm bẩn cây, không sinh nợ review); lệnh có sẵn ghi, `xt_flow` đọc số đo.
 SLICES_SUBDIR = "slices"
-SLICE_KINDS = ("requirement", "task_green", "pr", "review", "merged", "artefact", "deployed", "incident", "cost")
+SLICE_KINDS = tuple("requirement task_green pr review merged artefact deployed incident cost progress".split())
 SLICE_ID_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Z][A-Z0-9]*-[0-9]+")
 _SLICE_TASK_RE = re.compile(r"^\s*- \[.\] `([A-Z][A-Z0-9]*-[0-9]+)`")
 
@@ -3728,10 +3728,10 @@ def _git_head(base: Path) -> Optional[str]:
 
 
 def _payload_field(text: str, key: str) -> Optional[str]:
-    """Một trường chuỗi trong stdin JSON của hook; thiếu/hỏng → None (fail-open)."""
+    """Một trường chuỗi trong stdin JSON của hook; thiếu/hỏng/lồng quá sâu → None (fail-open, AUD-HAR-699)."""
     try:
         data = json.loads(text or "{}")
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     val = data.get(key) if isinstance(data, dict) else None
     return val if isinstance(val, str) else None
@@ -3850,7 +3850,14 @@ def hook_stop(stdin_text: str, base: Optional[Path] = None) -> Tuple[str, int]:
         if new and new.get("final_verdict") == v:  # chính lượt này đóng vòng (không phải `loop stop` chen vào)
             hint = stop_hint(base)
             return (json.dumps({"systemMessage": hint}, ensure_ascii=False), 0) if hint else ("", 0)
-    return "", 0
+    return _session_stop(stdin_text, base)
+
+
+def _session_stop(stdin_text: str, base: Path) -> Tuple[str, int]:
+    """Vòng không bật mà PLAN còn task tự làm được: `xt_session.stop_nudge` (SPEC-session-check §2.5, T-5759)."""
+    mod = _sibling_imports("xt_session")
+    out: Tuple[str, int] = mod.stop_nudge(sys.modules[__name__], base, stdin_text) if mod else ("", 0)
+    return out
 
 
 def _stop_symlink(
@@ -4224,7 +4231,7 @@ GROUP_STATES = ("chưa quét", "đã quét", "rút gọn", "N/A")
 FINDING_STATES = ("mở", "đã sửa", "chấp nhận", "bác bỏ")
 FINDING_LEVELS = ("🔴", "🟠", "🟢")
 EVIDENCE_KINDS = ("đo được:", "suy luận:", "chưa biết:")
-FINDING_ID_RE = re.compile(r"^AUD-([A-Z0-9]+)-(\d{3})$")
+FINDING_ID_RE = re.compile(r"^AUD-([A-Z0-9]+)-(\d{3}|[1-9]\d{3,})$")  # đệm 0 tới 3 chữ số; một số thứ tự, một ID
 PLACEHOLDER_RE = re.compile(r"<[^<>\s|][^<>|]*>")
 
 LANG_EXT = {
@@ -5978,12 +5985,13 @@ def _doctor_harness_settings(base: Path) -> List[Finding]:
             )
         model = data.get("model")
         alias = isinstance(model, str) and model.strip().lower() in MODEL_ALIASES_OK
-        if isinstance(model, str) and model.strip() and not alias and model_family(model) not in MODEL_TABLE.by_alias:
+        claude = __import__("xt_review_ceiling").claude_families(MODEL_TABLE)  # bảng rỗng → [] → bỏ qua (AUD-HAR-731)
+        if isinstance(model, str) and model.strip() and not alias and claude and model_family(model) not in claude:
             out.append(
                 Finding(
                     "orchestration",
                     "warn",
-                    f".claude/{name}: `model` ngoài họ của khung ({', '.join(MODEL_TABLE.by_alias)}) — bỏ khoá hoặc dùng tầng"
+                    f".claude/{name}: `model` ngoài họ của khung ({', '.join(claude)}) — bỏ khoá hoặc dùng tầng"
                     " của khung (LOOP-HARNESS-032, LOOP-ORCH-019)",
                 )
             )
@@ -6291,6 +6299,17 @@ def _doctor_claude_version(base: Path) -> List[Finding]:
     return [Finding("runtime", "warn", msg)]
 
 
+def _doctor_perm(base: Path, name: str = "xt_perm") -> List[Finding]:
+    """Nhóm `perm` (SPEC-perm-check §3.1, T-5755) và `session` (`xt_session`, T-5757): bộ cài thiếu mô-đun → bỏ qua."""
+    try:
+        mod = _sibling_imports(name)
+    except ModuleNotFoundError as exc:  # AUD-HAR-736: cài dở không làm `doctor`/`loop init` văng lỗi
+        if not (exc.name or "").startswith("xt_"):
+            raise
+        return []
+    return list(mod.doctor(sys.modules[__name__], base)) if mod else []
+
+
 def doctor_findings(base: Path, fw: Path, deep: bool = True, offline: bool = False) -> List[Finding]:
     """Audit khung đã cài trong dự án (hoặc repo khung) trước khi chạy autopilot. `deep=False` bỏ phần chậm
     (validate khung, cú pháp hook, progress-check, đọc tag phát hành qua mạng) — dùng ở `loop init`.
@@ -6300,8 +6319,9 @@ def doctor_findings(base: Path, fw: Path, deep: bool = True, offline: bool = Fal
     out += _doctor_docs(base, fw) + _doctor_xt_yaml(base, fw) + _doctor_gate_floor(base) + _doctor_gitignore(base)
     out += _doctor_state(base) + _doctor_legacy(base) + _doctor_git(base) + _doctor_merge(base) + _doctor_memory(base)
     out += _doctor_orchestration(base) + _doctor_sandbox(base)
-    out += importlib.import_module("xt_merge_actor").doctor(sys.modules[__name__], base)  # ADR-0130
-    out += importlib.import_module("xt_automode").doctor(sys.modules[__name__], base)  # D-723
+    out += _doctor_perm(base) + _doctor_perm(base, "xt_session")
+    for mod in ("xt_merge_actor", "xt_automode"):  # ADR-0130, D-723; thiếu → bỏ qua như `_denials()` (AUD-HAR-736)
+        out += getattr(_sibling_imports(mod), "doctor", lambda *_: [])(sys.modules[__name__], base)
     if deep:
         out += _doctor_framework(fw) + _doctor_progress(base) + _doctor_github_text(base)
         if not offline:
@@ -6572,35 +6592,16 @@ CI_PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUES
 
 
 NOT_RUN_STATES = {"SKIPPED", "NEUTRAL", "CANCELLED", "STALE"}  # GitHub coi required check skipped/neutral là "đạt"
-
-
-CheckRank = Tuple[int, str, int]
-
-
-def _check_rank(started: Any, cid: Any) -> CheckRank:
-    """Thứ hạng "mới nhất" của một bản check (T-2404): thời điểm bắt đầu trước, id sau. Id không đủ: suite cũ còn treo
-    `queued` có thể mang id lớn hơn bản đã chạy xong, và rollup GraphQL (`--pr-json`) không có id. Thiếu thời điểm (vừa
-    xếp hàng, chưa bắt đầu) = mới nhất — chiều chặt: không để bản xanh cũ che lần chạy lại."""
-    has = isinstance(started, str) and bool(started)
-    return (0 if has else 1, started if has else "", cid if type(cid) is int else -1)
+CI_KNOWN = CI_RED | CI_PENDING | NOT_RUN_STATES | {"SUCCESS"}  # trạng thái ngoài tập này của check bắt buộc: không đạt
 
 
 def _latest_checks(rollup: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Nhiều bản cùng (loại, app, workflow, tên) trên cùng head → chỉ giữ bản xếp hạng cao nhất (`_check_rank`); hoà
-    (không có thời điểm/id để xếp) → giữ cả, như trước. Khác app, khác workflow (rollup GraphQL không có `appId`) hoặc
-    khác nguồn (check-run/commit status) là check khác (AUD-CODE-007)."""
+    """Bản check còn hiệu lực trên head: lần chạy mới của cùng workflow thay lần cũ, rồi mới nhất trong cùng tên
+    (`xt_checks_rank`, T-2404, #1075); khác app/workflow/nguồn là check khác (AUD-CODE-007)."""
+    _sibling_imports()
+    from xt_checks_rank import latest
 
-    def key(c: Dict[str, Any]) -> Tuple[str, str, str, str]:
-        name = str(c.get("name") or c.get("context"))
-        return (str(c.get("__typename")), str(c.get("appId")), str(c.get("workflowName")), name)
-
-    def rank(c: Dict[str, Any]) -> CheckRank:
-        return _check_rank(c.get("startedAt"), c.get("databaseId"))
-
-    best: Dict[Tuple[str, str, str, str], CheckRank] = {}
-    for c in rollup:
-        best[key(c)] = max(best.get(key(c), rank(c)), rank(c))
-    return [c for c in rollup if rank(c) == best[key(c)]]
+    return latest(rollup)
 
 
 def _ci_buckets(
@@ -6629,8 +6630,8 @@ def _ci_buckets(
             matches = [
                 app for app in want[name] if app is None or (type(c.get("appId")) is int and c.get("appId") == app)
             ]
-            if not matches or st in NOT_RUN_STATES:
-                continue  # bản của app khác / bị bỏ qua / bị huỷ không thay được check bắt buộc
+            if not matches or st in NOT_RUN_STATES or st not in CI_KNOWN:
+                continue  # app khác / bỏ qua / huỷ / trạng thái lạ không thay được check bắt buộc (AUD-HAR-1001)
             for app in matches:
                 seen[(name, app)] = True
         if st in CI_RED:
@@ -6657,10 +6658,14 @@ HARD_RISK_LABELS = {"risk:auth", "risk:payment", "risk:pii", "risk:crypto", "ris
 # Harness agent: "session"/"permission" ở đây là phiên/quyền của agent (`.claude/hooks/session-start.sh`), không phải
 # xác thực của ứng dụng — miễn nhóm "auth"; vẫn vào làn chuẩn qua "cổng/CI" (D-020).
 HARD_KEY = "merge_hard_exceptions"
-HARD_KEY_REASON = f"đổi `{HARD_KEY}`/`stage_approval`/`stage_approval_max`/`release_signoff`/`release_signoff_scale` hoặc nới `merge_actor` (human > steward > session) trong xt.yaml hoặc hiệu lực ủy quyền production trong PLAN.md (ADR-0020, ADR-0022, ADR-0069, ADR-0074, ADR-0130) — luôn người merge"
+HARD_KEY_REASON = f"đổi `{HARD_KEY}`/`stage_approval`/`stage_approval_max`/`release_signoff`/`release_signoff_scale`/`canary_*`, nới `merge_actor` (human > steward > session) hoặc nâng `merge_autonomy` trong xt.yaml (kể cả khoá `merge_actor`/`merge_autonomy` lặp ở đáy, đầu PR hay nhánh đích — gỡ dòng lặp ở xt.yaml của nhánh đích; nhánh đích siết sau lúc PR tách thì rebase lên nhánh đích) hoặc hiệu lực ủy quyền production trong PLAN.md (ADR-0020, ADR-0022, ADR-0069, ADR-0074, ADR-0130, ADR-0136, ADR-0138) — luôn người merge"
 TRUNCATED_REASON = (
     "danh sách file của PR bị cắt (quá giới hạn REST) — không xác minh được ủy quyền/khoá, luôn người merge"
 )
+MERGE_LEVEL_TAGS = {  # nhãn lý do verdict `merge` làn chuẩn theo mức tự chủ (AUD-HAR-742)
+    3: "L3 (ADR-0015)",
+    4: "L4 (ADR-0136 §1: quyền merge như L3, ADR-0015)",
+}
 UNWAIVABLE = (HARD_KEY_REASON, TRUNCATED_REASON)  # `merge_hard_exceptions: auto` không miễn được hai lý do này
 AGENT_HARNESS_RE = re.compile(r"(^|/)(\.claude|\.xtemplates|\.codex|\.gemini|\.cursor)/")
 
@@ -6708,7 +6713,9 @@ def merge_lane_reasons(pr: Dict[str, Any], risk_paths: List[str]) -> List[str]:
     labels = [str(lb.get("name", "")) for lb in pr.get("labels") or [] if isinstance(lb, dict)]
     out += [f"nhãn rủi ro: {n}" for n in labels if n.startswith("risk:") and n not in HARD_RISK_LABELS]
     for tag, rx in RISK_PATH_RES:
-        hit = [p for p in risky if rx.search(p) or (tag == "cổng/CI" and _gate_path(p))]
+        # lớp tác động tức thì (`_merge_eval` đặt, so không phân biệt hoa/thường) luôn là làn chuẩn (AUD-HAR-487)
+        gate = {*pr.get("immediatePaths", ()), *filter(_gate_path, risky)} if tag == "cổng/CI" else set()
+        hit = [p for p in risky if rx.search(p) or p in gate]
         if tag not in HARD_RISK_TAGS and hit:
             out.append(f"đường dẫn nhạy cảm ({tag}): {', '.join(hit[:3])}")
     lines = sum(
@@ -7088,8 +7095,11 @@ def merge_decision(
         )
     elif pr.get("reviewDecision") == "REVIEW_REQUIRED":
         verdict, reasons = "human", ["ruleset đòi review của người"]
-    elif lane_reasons:  # L3 (ADR-0015): làn chuẩn tự merge — ghi đúng làn (AUD-CODE-010)
-        verdict, reasons = "merge", [f"L3 (ADR-0015): làn chuẩn, CI xanh, không xung đột — {'; '.join(lane_reasons)}"]
+    elif not pr.get("headRefOid"):  # merge gắn subject = head (`--match-head-commit`); thiếu → đọc lại (T-5416)
+        verdict, reasons = "wait", ["dữ liệu PR thiếu head — chưa gắn được lệnh merge với commit nào; đọc lại PR"]
+    elif lane_reasons:  # L3 (ADR-0015) tự merge làn chuẩn, ghi đúng làn (AUD-CODE-010); L4 = L3 về merge (ADR-0136 §1)
+        tag = MERGE_LEVEL_TAGS.get(autonomy, f"L{autonomy}")  # mức ngoài bảng ghi đúng số mức, không mượn nhãn L4
+        verdict, reasons = "merge", [f"{tag}: làn chuẩn, CI xanh, không xung đột — {'; '.join(lane_reasons)}"]
     else:
         verdict, reasons = "merge", [f"{'làn derived' if derived else 'làn nhanh'}, CI xanh, không xung đột"]
     reasons.extend([*_waived_notes(waived), *derived_notes(pr, derived)])
@@ -7113,9 +7123,8 @@ def merge_decision(
         "head": pr.get("headRefOid", ""),
         "verdict": verdict,
         "lane": lane,
-        # L3 (ADR-0015): máy merge ghim head mọi làn trừ ngoại lệ cứng (ADR-0036); PR chồng nhắm nhánh sắp bị xoá.
-        "autonomy": autonomy,
-        "stacked": _stacked_blocker(pr) is not None,
+        "autonomy": autonomy,  # L3/L4: máy merge ghim head mọi làn trừ ngoại lệ cứng (ADR-0015, ADR-0036, ADR-0136)
+        "stacked": _stacked_blocker(pr) is not None,  # PR chồng nhắm nhánh sắp bị xoá
         "base_merge_of": [str(x) for x in pr.get("baseMergeOf") or [] if isinstance(x, str)],
         "head_scope": str(pr.get("headScope") or ""),  # chỉ so với dấu review v2 (T-4014)
         # PR cắt bản (đổi `VERSION` gốc — tag gắn lúc merge): không ghi nợ review (ADR-0059 §6, D-259)
@@ -7398,14 +7407,12 @@ def _grants_ambiguous(lines: List[Tuple[bool, str]]) -> bool:
     return any(fenced for fenced, _ in lines) or len(groups) != len(set(groups))
 
 
-def _plan_grants_changed(f: Dict[str, Any], repo: str, base_sha: str, head_sha: str) -> bool:
-    """So danh sách dòng ủy quyền (`_grant_lines`: mọi dòng `- grant:` theo thứ tự, kèm cờ fence) ở đáy (merge-base) với
-    đầu PR cho TỪNG đường PLAN.md mà file đụng tới (đường mới và đường cũ khi đổi tên/sao chép); đường vắng ở một đầu là
-    rỗng. Không soi dòng diff (fence, viết hoa, xoá dòng lọt regex) và không lấy tên file cũ làm đáy: đổi tên/sao chép file
-    có grant vào PLAN.md cũng đổi (review ADR-0022). Không chỉ so hiệu lực: grant lặp bị dòng sau che hay dời dòng vẫn
-    đổi được kết quả sau merge 3 chiều, nên đầu PR có grant trong fence hoặc nhóm lặp cũng là đổi (review #105). Không đọc
-    được → đổi. Vắng ở CẢ HAI đầu cũng là đổi: file nằm trong diff thì phải có ở ít nhất một đầu, nên hai lần 404 nghĩa
-    là token không đọc được contents (GitHub trả 404 thay 403) — review lần bốn."""
+def _plan_grants_changed(f: Dict[str, Any], repo: str, base_sha: str, head_sha: str, tip: str = "") -> bool:
+    """So danh sách dòng ủy quyền (`_grant_lines`: mọi dòng `- grant:` theo thứ tự, kèm cờ fence) ở đáy (merge-base), đầu
+    PR và đầu nhánh đích `tip` (luật so ba điểm, ADR-0138) cho TỪNG đường PLAN.md mà file đụng tới (cả đường cũ khi đổi
+    tên/sao chép); đường vắng ở một đầu là rỗng. Không soi dòng diff, không lấy tên file cũ làm đáy (review ADR-0022).
+    Đầu PR có grant trong fence hoặc nhóm lặp cũng là đổi (review #105). Không đọc được → đổi; vắng ở CẢ HAI đầu cũng là
+    đổi (hai lần 404 = token không đọc được contents — review lần bốn)."""
     paths = [
         n
         for n in (f.get("filename"), f.get("previous_filename"))
@@ -7418,8 +7425,10 @@ def _plan_grants_changed(f: Dict[str, Any], repo: str, base_sha: str, head_sha: 
         )
         if before is None or after is None or (gone_before and gone_after):
             return True
-        lines = _grant_lines(after)
+        lines, ma = _grant_lines(after), importlib.import_module("xt_merge_actor")
         if _grant_lines(before) != lines or _grants_ambiguous(lines):
+            return True
+        if ma.off_target(_grant_lines, lines, _contents_read(repo, path, tip)[0]):
             return True
     return False
 
@@ -7434,19 +7443,22 @@ HARD_GATED_KEYS = (
     "worker_max_turns",
     "worker_max_parallel",
     "worker_max_reassign",
-)  # khoá chỉ người đổi: ngoại lệ cứng (ADR-0020), quyền tự duyệt giai đoạn (ADR-0069) và tự ký phát hành (ADR-0074)
+)  # khoá chỉ người đổi: ngoại lệ cứng (ADR-0020), quyền tự duyệt giai đoạn (ADR-0069), tự ký phát hành (ADR-0074)
+HARD_GATED_PREFIXES = ("canary_",)  # mọi khoá canary, kể cả khoá thêm sau (ADR-0136 §2, AUD-HAR-754)
 
 
 def _hard_key_lines(text: str) -> List[str]:
-    """Mọi lần xuất hiện (`khoá=giá trị`) của các khoá `HARD_GATED_KEYS` (cùng `YAML_KEY_RE`/`yaml_scalar` với
-    `merge_hard_mode`), theo thứ tự — không chỉ giá trị hiệu lực: khoá lặp bị dòng sau che vẫn đổi được kết quả sau merge
-    3 chiều (review #105). `stage_approval` (ADR-0069) cùng mức tin cậy với `merge_hard_exceptions` (review harden F3)."""
-    found = (m for m in map(YAML_KEY_RE.match, text.splitlines()) if m and m[1] in HARD_GATED_KEYS)
-    return [f"{m[1]}={yaml_scalar(m[2])}" for m in found]
+    """Mọi lần xuất hiện (`khoá=giá trị`) của các khoá `HARD_GATED_KEYS`/`HARD_GATED_PREFIXES` (cùng `YAML_KEY_RE`/
+    `yaml_scalar` với `merge_hard_mode`), theo thứ tự — không chỉ giá trị hiệu lực: khoá lặp bị dòng sau che vẫn đổi được
+    kết quả sau merge 3 chiều (review #105). `stage_approval` (ADR-0069) cùng mức tin cậy với `merge_hard_exceptions`."""
+    found = (m for m in map(YAML_KEY_RE.match, text.splitlines()) if m)
+    hit = (m for m in found if m[1] in HARD_GATED_KEYS or m[1].startswith(HARD_GATED_PREFIXES))
+    return [f"{m[1]}={yaml_scalar(m[2])}" for m in hit]
 
 
 def _hard_key_repeated(lines: List[str]) -> bool:
-    return any(sum(1 for ln in lines if ln.split("=", 1)[0] == k) > 1 for k in HARD_GATED_KEYS)
+    names = [ln.split("=", 1)[0] for ln in lines]
+    return len(names) != len(set(names))
 
 
 def project_prefix() -> str:
@@ -7456,7 +7468,7 @@ def project_prefix() -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def _hard_key_changed(repo: str, base_sha: str, head_sha: str, prefix: str = "") -> bool:
+def _hard_key_changed(repo: str, base_sha: str, head_sha: str, prefix: str = "", tip: str = "") -> bool:
     """So danh sách lần xuất hiện của `merge_hard_exceptions` (`_hard_key_lines`) trong xt.yaml gốc ở đáy (merge-base)
     với đầu PR — không dò chuỗi trong patch: dòng ngữ cảnh hay comment nhắc tên khoá không còn báo nhầm (review #103);
     thêm/xoá/sửa bất kỳ dòng khoá nào vẫn bị bắt, kể cả dòng bị che (review #105). Không đọc được một đầu, hoặc vắng
@@ -7467,12 +7479,14 @@ def _hard_key_changed(repo: str, base_sha: str, head_sha: str, prefix: str = "")
     )
     if before is None or after is None or (gone_before and gone_after):
         return True
-    lines = _hard_key_lines(after)
+    lines, ma = _hard_key_lines(after), importlib.import_module("xt_merge_actor")
     # Khoá lặp ở đầu PR: dời từng dòng (danh sách mỗi PR không đổi) vẫn đảo được thứ tự sau merge 3 chiều (review #105).
     if _hard_key_lines(before) != lines or _hard_key_repeated(lines):
         return True
-    # `merge_actor` (ADR-0130): chỉ PR NỚI khoá (head lỏng hơn đáy) cần người; thêm `steward`, siết sang `human` thì không.
-    return bool(importlib.import_module("xt_merge_actor").loosened(sys.modules[__name__], before, after))
+    # Luật so ba điểm (ADR-0138): dòng khoá cứng trùng cả đầu nhánh đích `tip` (AUD-HAR-808); `merge_actor`/`merge_autonomy`
+    # chỉ NỚI/NÂNG so đáy hoặc `tip` cần người (ADR-0130, AUD-HAR-705/790). `tip` rỗng/không đọc được → None → cần người.
+    now = _contents_read(repo, prefix + "xt.yaml", tip)[0]
+    return bool(ma.off_target(_hard_key_lines, lines, now) or ma.loosened(sys.modules[__name__], before, after, now))
 
 
 def _gated_file(f: Dict[str, Any], prefix: str = "") -> bool:
@@ -7497,15 +7511,16 @@ def _merge_base(repo: str, base_sha: str, head_sha: str) -> str:
 
 
 def _touches_hard_key(
-    f: Dict[str, Any], repo: str = "", base_sha: str = "", head_sha: str = "", prefix: str = ""
+    f: Dict[str, Any], repo: str = "", base_sha: str = "", head_sha: str = "", prefix: str = "", tip: str = ""
 ) -> bool:
     """Diff chạm chốt người của ngoại lệ cứng: dòng khoá `merge_hard_exceptions` của xt.yaml gốc đổi (hoặc không xác minh
-    được) hoặc ủy quyền production của PLAN.md đổi hiệu lực (ADR-0022). `base_sha` là đáy của PR — merge-base."""
+    được) hoặc ủy quyền production của PLAN.md đổi hiệu lực (ADR-0022). `base_sha` là đáy của PR — merge-base; `tip` là
+    ref đầu nhánh đích hiện tại (luật so ba điểm cho mọi khoá cứng và grant, ADR-0138)."""
     names = [n for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str)]
     if prefix + "xt.yaml" in names:
-        return _hard_key_changed(repo, base_sha, head_sha, prefix)
+        return _hard_key_changed(repo, base_sha, head_sha, prefix, tip)
     if _gated_file(f, prefix):
-        return _plan_grants_changed(f, repo, base_sha, head_sha)
+        return _plan_grants_changed(f, repo, base_sha, head_sha, tip)
     return False
 
 
@@ -7749,9 +7764,9 @@ def local_merge_conflicts(
         refs = [base_ref] if base_ref else []
         refs += [f"refs/pull/{number}/head"] if number else []
         # Repo nông (CI checkout depth 1): fetch không `--depth` kéo cả lịch sử tổ tiên của head mà merge-tree vẫn lỗi
-        # "unrelated histories" — không fetch, không kiểm được (review #164). `GIT_TERMINAL_PROMPT=0`: không treo đợi mật khẩu.
+        # "unrelated histories" — không fetch, không kiểm được (review #164). `fetch_env`: không treo đợi mật khẩu/ssh (891).
         shallow = _git(cwd, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        env = importlib.import_module("xt_merge_actor").fetch_env(sys.modules[__name__], cwd)
         if shallow or not refs or _git(cwd, "fetch", "-q", "--no-tags", "origin", *refs, env=env).returncode != 0:
             return None
         if any(_git(cwd, "cat-file", "-e", f"{c}^{{commit}}").returncode != 0 for c in missing):
@@ -7766,35 +7781,39 @@ def local_merge_conflicts(
     return files or None  # exit 1 mà không có file: định dạng lạ → không kiểm được
 
 
-def rest_rollup(runs: List[Dict[str, Any]], statuses: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """`statusCheckRollup` dạng GraphQL từ check-run + status REST của head, hàm thuần.
-    Chạy lại một check trên CÙNG head (sửa tiêu đề PR, re-run) tạo check-run mới cùng tên, cùng app: chỉ lần mới nhất
-    (bắt đầu muộn nhất, rồi id lớn nhất — `_check_rank`, T-2404) có hiệu lực, như GitHub tính — lần cũ đỏ từng che lần
-    mới xanh (#58, AUD-HAR-038), bản `queued` treo của suite cũ từng giữ PR ở wait (#208). Khoá gồm app: check
-    cùng tên của app khác là check khác, không được che nhau (AUD-CODE-007)."""
-    latest: Dict[str, Dict[str, Any]] = {}
-    for c in runs:
-        app = c.get("app")
-        key = f"{app.get('id') if isinstance(app, dict) else ''}/{c.get('name')}"
-        if key not in latest or _check_rank(c.get("started_at"), c.get("id")) >= _check_rank(
-            latest[key].get("started_at"), latest[key].get("id")
-        ):
-            latest[key] = c
-    rollup: List[Dict[str, Any]] = [
-        {
-            "__typename": "CheckRun",
-            "name": c.get("name"),
-            "status": str(c.get("status", "")).upper(),
-            "conclusion": str(c.get("conclusion") or "").upper(),
-            **({"startedAt": c["started_at"]} if isinstance(c.get("started_at"), str) else {}),
-            **({"appId": c["app"]["id"]} if isinstance(c.get("app"), dict) and "id" in c["app"] else {}),
-        }
-        for c in latest.values()
-    ]
-    return rollup + [
+def rest_rollup(
+    runs: List[Dict[str, Any]],
+    statuses: List[Dict[str, Any]],
+    flows: Optional[Dict[int, str]] = None,
+    suites: Sequence[Any] = (),
+) -> List[Dict[str, Any]]:
+    """`statusCheckRollup` dạng GraphQL từ check-run + status REST của head, hàm thuần; `flows` = {id suite: workflow}.
+    Nhiều bản cùng tên (re-run, suite mới của cùng workflow): chỉ bản còn hiệu lực (`_latest_checks`: suite mới hơn
+    trước, rồi bắt đầu muộn nhất, id lớn nhất) — lần cũ đỏ từng che lần mới xanh (#58, AUD-HAR-038), bản `queued` treo
+    của suite cũ từng giữ PR ở wait (#208), bản `skipped` của run nháp từng che run đủ (#1075). Check cùng tên của app
+    khác là check khác (AUD-CODE-007). `suites` = lần chạy của head (`xt_checks_rank.suite_runs`, AUD-HAR-743/744)."""
+    _sibling_imports()
+    from xt_checks_rank import rest_checks
+
+    return _latest_checks(rest_checks(runs, flows or {}, suites)) + [
         {"__typename": "StatusContext", "context": s.get("context"), "state": str(s.get("state", "")).upper()}
         for s in statuses
     ]
+
+
+def _suite_flows(repo: str, sha: str, runs: List[Dict[str, Any]]) -> Tuple[Dict[int, str], List[Any]]:
+    """({id suite: workflow}, lần chạy) của head khi có tên check ở ≥ 2 suite (#1075) hoặc check đỏ (AUD-HAR-744);
+    không đọc được (token thiếu `actions: read`) → rỗng (chỉ xếp theo suite)."""
+    _sibling_imports()
+    from xt_checks_rank import suite_runs, wants_runs
+
+    if not wants_runs(runs):
+        return {}, []
+    try:
+        suites = suite_runs(_gh_api(f"{repo}/actions/runs?head_sha={sha}&per_page=100", True))
+    except (PrInputError, ValueError):
+        return {}, []
+    return {s.sid: s.flow for s in suites}, suites
 
 
 def _pr_checkout() -> RepoTarget:
@@ -7854,6 +7873,9 @@ def _pr_rest_details(
     if not isinstance(head, dict):
         raise PrInputError(f"JSON của PR #{n} không đọc được: thiếu `head`")
     sha = str(head.get("sha", ""))
+    project, base_ref = project_dir(), (pr.get("base") or {}).get("ref")
+    if local_check:  # phiên agent fetch nhánh đích trước mọi bộ đọc chính sách; `_merge_eval` dùng lại (AUD-HAR-861)
+        importlib.import_module("xt_merge_actor").refresh_base(sys.modules[__name__], project, base_ref, True)
     merge_state = str(pr.get("mergeable_state") or "unknown").upper()
     reviews = _gh_items(f"{repo}/pulls/{n}/reviews?per_page=100")
     runs = [
@@ -7866,12 +7888,11 @@ def _pr_rest_details(
     statuses = [
         s for s in _gh_one(f"{repo}/commits/{sha}/status?per_page=100").get("statuses") or [] if isinstance(s, dict)
     ]
-    rollup = rest_rollup(runs, statuses)
+    rollup = rest_rollup(runs, statuses, *_suite_flows(repo, sha, runs))
     files = _gh_items(f"{repo}/pulls/{n}/files?per_page=100")
     # Làn derived (ADR-0087): chỉ PR chạm docs/derived/ mới hỏi thêm API; nội dung đọc như dữ liệu, không chạy mã PR.
     derived = _derived().lane(sys.modules[__name__], repo, pr, files) if DERIVED_MODULE.is_file() else None
-    project = project_dir()
-    cfg = review_config(project, _pr_policy_ref(project, (pr.get("base") or {}).get("ref")))
+    cfg = review_config(project, _pr_policy_ref(project, base_ref))
     marks = _published_marks(repo, n, cfg.get("review_identity", ""))
     mergeable = pr.get("mergeable")  # REST: true · false · null (GitHub đang tính)
     raw_base = pr.get("base")
@@ -7885,6 +7906,7 @@ def _pr_rest_details(
     prefix = project_prefix()
     gated = any(isinstance(f, dict) and _gated_file(f, prefix) for f in files)
     bottom = _merge_base(repo, str(base.get("sha", "")), sha) if gated else ""
+    tip = urllib.parse.quote(f"refs/heads/{base['ref']}", safe="/") if base.get("ref") else ""  # AUD-HAR-705/807
     # GitHub chưa tính xong / báo xung đột → kiểm cục bộ để biết ngay sạch hay xung đột ở file nào (không đợi `wait`).
     conflicts = (
         local_merge_conflicts(str(base.get("ref") or ""), str(base.get("sha") or ""), sha, str(n))
@@ -7956,9 +7978,9 @@ def _pr_rest_details(
                 **({"previous": f["previous_filename"]} if f.get("previous_filename") else {}),
                 "additions": f.get("additions", 0),
                 "deletions": f.get("deletions", 0),
-                # xt.yaml đổi dòng khoá ngoại lệ cứng / PLAN.md đổi hiệu lực ủy quyền, so merge-base với head; không
-                # xác minh được → chạm.
-                **({"hard_key": True} if _touches_hard_key(f, repo, bottom, sha, prefix) else {}),
+                # xt.yaml đổi dòng khoá ngoại lệ cứng / PLAN.md đổi ủy quyền, so merge-base, head và đầu nhánh đích
+                # (ADR-0138); không xác minh được → chạm.
+                **({"hard_key": True} if _touches_hard_key(f, repo, bottom, sha, prefix, tip) else {}),
             }
             for f in files
         ],
@@ -8367,13 +8389,14 @@ def _deferred_to_keep(
     return keep, renamed
 
 
-def _carry_interventions(prev: Dict[str, Any], state: Dict[str, Any]) -> None:
+def _carry_interventions(prev: Dict[str, Any], state: Dict[str, Any]) -> List[str]:
     """`attached[]`/`resolved[]`/`unblocked[]` của vòng trước sang đợt mới — mọi PLAN, cả `--force` — để đếm can thiệp
-    theo mục tiêu (ADR-0052 §6). Thiếu/sai kiểu → không mang."""
+    theo mục tiêu (ADR-0052 §6). Thiếu/sai kiểu → không mang. Bảng worktree: `xt_worker.carry_worktrees` (T-5323)."""
     for key in INTERVENTION_KEYS:
         items = _interventions(prev, key)
         if items:
             state[key] = items
+    return (w := addon("worker")) and w.carry_worktrees(sys.modules[__name__], prev, state) or []
 
 
 def _carry_previous(prev: Dict[str, Any], state: Dict[str, Any], base: Path) -> List[str]:
@@ -8383,8 +8406,8 @@ def _carry_previous(prev: Dict[str, Any], state: Dict[str, Any], base: Path) -> 
     lại cho việc khác thì báo. Task `[x]` không có bằng chứng ở máy này (clone/container mới): báo rõ thay vì để `verify`
     lặng lẽ đòi."""
     tasks = parse_plan(base / state["plan"])
-    _carry_interventions(prev, state)
-    notes, same = [], (prev.get("plan"), prev.get("blueprint")) == (state["plan"], state["blueprint"])
+    notes = _carry_interventions(prev, state)
+    same = (prev.get("plan"), prev.get("blueprint")) == (state["plan"], state["blueprint"])
     if prev.get("blocked"):  # AUD-HAR-379: đổi đợt/ngân sách không phải quyết định gỡ chặn
         state.update({k: prev[k] for k in ("blocked", "blocked_reason", "blocked_at") if k in prev})
         notes.append(f"⚠ Cờ chặn của vòng trước giữ nguyên — {EXIT_UNBLOCK}")
@@ -8542,10 +8565,10 @@ def _status_notes(st: Dict[str, Any], base: Path) -> List[str]:
     cycles = plan_cycle_nodes(tasks)
     notes += [f"✗ PLAN có chu trình dependency (sau:) — không bao giờ làm được: {', '.join(cycles)}"] if cycles else []
     notes += _unknown_after_note(plan_unknown_after(tasks)) + _bad_links_note(plan_bad_links(tasks))
-    cp = st.get("checkpoint")
+    cp = checkpoint_view(st)
     newer = (_evidence_latest(base) or {}).get("finished") or ""
     notes += (_compact().status_notes(st) or []) + (_denials().status_notes(base, session_id()) or [])
-    if isinstance(cp, dict) and cp.get("schema") == CHECKPOINT_SCHEMA and str(newer) <= str(cp.get("at")):
+    if cp is not None and str(newer) <= str(cp.get("at")):
         ev = cp.get("last_evidence") or {}
         notes.append(
             f"checkpoint trước nén {cp.get('at')} ({cp.get('trigger')}): đang ở {cp.get('task') or '—'}; "
@@ -8569,6 +8592,8 @@ def _loop_status(args: argparse.Namespace, base: Path) -> int:
             "bad_links": plan_bad_links(tasks),
         }
         extra.update(session_mismatch=session_mismatch(st), denials=_denials().summary(base, session_id()))
+        if dg := _diagnostics():
+            extra["diagnostics"] = dg.loop_status(v, plan, _plan_label(st), redact_feedback)
         print(json.dumps({**v, **extra, "deferred": _deferred(st), **plan}, ensure_ascii=False))
     else:
         print(f"verdict: {v['verdict']} — {v['reason']}")
@@ -8583,10 +8608,12 @@ def _loop_next(args: argparse.Namespace, base: Path) -> int:
     tasks = _plan_tasks(base, st)
     if not tasks:
         print("✗ Không đọc được PLAN của vòng — chạy `loop init --plan …` trước", file=sys.stderr)
+        _json_failure(args, "XT-PLAN-INVALID", _plan_label(st), "PLAN của vòng đọc được", "không có task")
         return 2
     locked = stage_plan_problem(base, str(st.get("plan")))
     if locked:  # PLAN sửa sau `loop init` sang giai đoạn khoá → không giao task (ADR-0058)
         print(f"✗ {locked}", file=sys.stderr)
+        _json_failure(args, "XT-LOOP-BLOCKED", _plan_label(st), "giai đoạn mở", locked)
         return 2
     ready, design = plan_ready(tasks, _deferred(st)), addon("design")
     ready, held = design.hold(sys.modules[__name__], base, ready) if design else (ready, {})  # ADR-0106
@@ -8602,7 +8629,9 @@ def _loop_next(args: argparse.Namespace, base: Path) -> int:
         "design_hold": held,
     }
     if args.json:
-        print(json.dumps(out, ensure_ascii=False))
+        dg = _diagnostics()
+        extra = {"diagnostics": dg.loop_next(out, _plan_label(st), redact_feedback)} if dg else {}
+        print(json.dumps({**out, **extra}, ensure_ascii=False))
         return 0
     print("Sẵn sàng: " + (", ".join(r["id"] for r in out["ready"]) or "—"))
     for note in _unknown_after_note(unknown) + _bad_links_note(bad) + [f"⛔ {k} — {v}" for k, v in held.items()]:
@@ -10255,6 +10284,12 @@ CHECKPOINT_SCHEMA = 1  # checkpoint sai/thiếu phiên bản thì bỏ qua, khô
 CHECKPOINT_LOG_FILE = "hook-checkpoint.log"  # checkpoint PreCompact không ghi được state (khoá bận, rev lệch, I/O)
 
 
+def checkpoint_view(st: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Checkpoint đọc được của state (bộ lọc chung của `loop status` và API màn Vòng, AUD-HAR-700); khác → None."""
+    cp = st.get("checkpoint")
+    return cp if isinstance(cp, dict) and cp.get("schema") == CHECKPOINT_SCHEMA else None
+
+
 def loop_checkpoint(stdin_text: str, base: Path) -> None:
     """PreCompact: ghi vị trí làm việc vào state để SessionStart(compact) nạp lại. Không có vòng lặp → không làm gì.
     Verdict/git đọc ngoài khoá; ghi qua `update_state`. Khoá bận/`rev` lệch/lỗi I/O → bỏ checkpoint, một dòng stderr và
@@ -11427,7 +11462,7 @@ def _pa_json_literal(m: "re.Match[str]") -> str:
 _PA_ESC_RE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))")
 _PA_YAML_ESC = {
     "0": "\0", "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
-    " ": " ", "/": "/", '"': '"', "\\": "\\", "N": "\x85", "_": "\xa0", "L": " ", "P": " ",
+    " ": " ", "/": "/", '"': '"', "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028", "P": "\u2029",
 }  # fmt: skip
 _PA_TOML_ESC = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
 
@@ -11921,11 +11956,14 @@ def cmd_static_check(args: argparse.Namespace) -> int:
         import xt_checks  # gói tuỳ chọn: khung tối giản/bản cũ không có
     except ImportError:
         print("✗ static-check: khung này không có gói xt_checks — cài lại khung (ADR-0099)", file=sys.stderr)
+        _json_failure(args, "XT-CHECK-UNAVAILABLE", "static-check", "gói xt_checks", "không có")
         return 2
+    where = f"static-check:{args.kind}"
     try:
         report = xt_checks.run_report(args.kind, args.paths or ["."], xt_checks.parse_opts(args.opt))
     except xt_checks.CheckError as exc:
         print(f"✗ static-check {args.kind}: {exc}", file=sys.stderr)
+        _json_failure(args, "XT-CHECK-USAGE", where, "loại, đường dẫn, --opt hợp lệ", str(exc))
         return 2
     except (ValueError, ArithmeticError, RecursionError, KeyError, TypeError) as exc:
         # Lỗi của loại với nội dung tệp lạ: mã 2 (hỏng), không phải 1 ("có phát hiện") và không traceback (rà #785).
@@ -11933,10 +11971,13 @@ def cmd_static_check(args: argparse.Namespace) -> int:
             f"✗ static-check {args.kind}: lỗi nội bộ của loại ({type(exc).__name__}) — báo lỗi cho khung",
             file=sys.stderr,
         )
+        _json_failure(args, "XT-CHECK-INTERNAL", where, "loại kiểm chạy hết", type(exc).__name__)
         return 2
     found = report.findings
     if args.json:
         payload = {"schema": 1, "kind": args.kind, "checked": report.checked, "findings": [f.as_dict() for f in found]}
+        if dg := _diagnostics():
+            payload["diagnostics"] = dg.findings(payload["findings"], redact_feedback)
         print(xt_checks.printable(json.dumps(payload, ensure_ascii=False, indent=2)))
     else:
         for f in found:
@@ -12972,12 +13013,25 @@ def _feedback_routine(args: argparse.Namespace, base: Path) -> int:
     return int(bool(pending and since and (_dt.datetime.now(_dt.timezone.utc) - since).days >= args.days))
 
 
+def _feedback_enforce(args: argparse.Namespace, base: Path) -> int:
+    """Báo cáo lỗi lịch sử đã sửa có regression/đối chứng chạy thật (T-5422); mô-đun chỉ có ở repo khung."""
+    path = SCRIPT_DIR / "xt_eng" / "feedback_enforcement.py"
+    if not path.is_file():
+        print("✗ feedback enforce chỉ chạy ở repo khung (thiếu scripts/xt_eng/)", file=sys.stderr)
+        return 2
+    mod = sys.modules.setdefault("xt_feedback_enforcement", types.ModuleType("xt_feedback_enforcement"))
+    if not hasattr(mod, "cli"):
+        _exec_source(path, mod)
+    return int(mod.cli(base, args.report, args.mode, args.json, redact_feedback, args.only))
+
+
 FEEDBACK_HANDLERS: Dict[str, Callable[[argparse.Namespace, Path], int]] = {
     "add": _feedback_add,
     "collect": _feedback_collect,
     "list": _feedback_list,
     "aggregate": _feedback_aggregate,
     "routine-check": _feedback_routine,
+    "enforce": _feedback_enforce,
 }
 
 
@@ -13008,18 +13062,18 @@ def pr_title_check_off(base: Path, ref: Optional[str]) -> bool:
     )
 
 
-def _merge_eval(pr: Dict[str, Any], local: bool = False) -> Tuple[Dict[str, Any], List[str]]:
-    """(quyết định, ghi chú cấu hình) của `merge-check` cho PR đã đọc — dùng chung với `pr next`/steward. `local`: đọc thêm
-    sổ review cục bộ của PR, chỉ để chặt hơn (D-104) — `merge-check` của phiên; steward chạy ở CI, không có sổ."""
+def _merge_eval(pr: Dict[str, Any], local: bool = False, refresh: bool = True) -> Tuple[Dict[str, Any], List[str]]:
+    """(quyết định, ghi chú cấu hình) của `merge-check` cho PR đã đọc — dùng chung với `pr next`/steward. `local`: thêm sổ
+    review cục bộ, chỉ chặt hơn (D-104; steward ở CI không có sổ). `refresh=False`: app chỉ đọc không fetch (AUD-HAR-864)."""
+    ma = importlib.import_module("xt_merge_actor")  # phiên agent fetch nhánh đích trước khi đọc chính sách (T-5323)
+    stale = ma.refresh_base(sys.modules[__name__], project_dir(), pr.get("baseRefName")) if refresh else ""
     ref = _pr_policy_ref(project_dir(), pr.get("baseRefName"))
     if pr_title_check_off(project_dir(), ref):  # dự án không theo Conventional Commits (review #140)
         pr = {k: v for k, v in pr.items() if k != "title"}
     autonomy, notes = merge_autonomy_level(project_dir(), ref)
     hard_auto, hard_notes = merge_hard_mode(project_dir(), ref)
     phase, phase_notes = delivery_phase(project_dir(), ref)
-    if phase == "build" and {"xt.yaml", project_prefix() + "xt.yaml"} & set(
-        _risky_paths(pr)
-    ):  # kể cả tên cũ, dự án con
+    if phase == "build" and {"xt.yaml", project_prefix() + "xt.yaml"} & set(_risky_paths(pr)):  # cả tên cũ, dự án con
         # steward chạy trên checkout nhánh đích: "cây làm việc" = nhánh đích, không thấy xt.yaml của PR — PR tự đổi pha
         # (#213: build → harden) từng merge như build. PR đụng xt.yaml luôn tính harden (review #213, D-137).
         phase, phase_notes = "harden", [*phase_notes, "PR sửa xt.yaml — tính pha harden (D-137)"]
@@ -13031,9 +13085,9 @@ def _merge_eval(pr: Dict[str, Any], local: bool = False) -> Tuple[Dict[str, Any]
         else []
     )
     immediate = immediate_effect_paths(project_dir(), ref, list(_risky_paths(pr)), project_prefix())
-    if (
-        immediate
-    ):  # tính pha harden như PR sửa xt.yaml (D-137): không hoãn review ở pha build, mọi bên đọc cùng pha (ADR-0095)
+    # tính pha harden như PR sửa xt.yaml (D-137): không hoãn review ở pha build, mọi bên đọc cùng pha (ADR-0095)
+    pr = {**pr, "immediatePaths": immediate}  # ép làn chuẩn, không thành ngoại lệ cứng như `risk` (AUD-HAR-487)
+    if immediate:
         phase = "harden"
         phase_notes = [*phase_notes, f"{IMMEDIATE_NOTE}: {', '.join(sorted(set(immediate))[:3])}"]
     risk = [*risk, *map(glob.escape, protected)]  # đường dẫn literal (route `[id]`) không là glob; chỉ đòi review
@@ -13044,7 +13098,7 @@ def _merge_eval(pr: Dict[str, Any], local: bool = False) -> Tuple[Dict[str, Any]
         decision = optional_review_decision(pr, autonomy, risk, hard_auto, phase)
     if selector := pr.get("live_selector"):
         decision["live_selector"] = selector
-    return decision, notes + hard_notes + phase_notes
+    return ma.mark_stale(decision, stale), notes + hard_notes + phase_notes
 
 
 def optional_review_decision(
@@ -13157,6 +13211,8 @@ def cmd_merge_check(args: argparse.Namespace) -> int:
         pr = load_pr(args)
     except PrInputError as exc:
         print(f"✗ {exc}", file=sys.stderr)
+        if args.json and (dg := _diagnostics()):  # gh/mạng mất: mã riêng, thử lại được; verdict không phải merge
+            print(json.dumps(dg.merge_failure(exc, args.pr, not args.pr_json, redact_feedback), ensure_ascii=False))
         return 2
     d, notes = _merge_eval(pr, local=True)
     _sibling_imports()
@@ -13167,7 +13223,9 @@ def cmd_merge_check(args: argparse.Namespace) -> int:
     d = render_merge_check(pr, derived_steward_only(gate(sys.modules[__name__], pr, d, "")))
     d = on_check(sys.modules[__name__], pr, d)  # ai merge (ADR-0130): sau mọi chốt, chỉ đổi verdict `merge` còn lại
     if args.json:
-        print(json.dumps({**d, "notes": notes}, ensure_ascii=False))
+        dg = _diagnostics()
+        extra = {"diagnostics": dg.merge(d, redact_feedback)} if dg else {}
+        print(json.dumps({**d, "notes": notes, **extra}, ensure_ascii=False))
     else:
         print(f"{d['verdict'].upper()} · PR #{d['pr']} · làn {d['lane']}")
         deferred = [f"{PHASE_DEFER_NOTE} — chưa có review sạch ở head"] if d["review_deferred"] else []
@@ -13471,12 +13529,8 @@ STAGE_CYCLE_RE = re.compile(r"C-\d{3,}")
 STAGE_SHA_RE = COMMIT_SHA_RE  # SHA-1 hoặc SHA-256 (`--object-format=sha256`) — một định nghĩa (review #329)
 # Dòng khai của PLAN: `Giai đoạn sản phẩm: 2 (C-001)` (có thể nằm trong `> …`) — đúng MỘT dòng mỗi PLAN.
 PLAN_STAGE_RE = re.compile(r"^\s*>?\s*Giai đoạn sản phẩm:\s*([1-3])\s*\((C-\d{3,})\)", re.MULTILINE)
-STAGE_AGENT_ENV = (
-    "CLAUDECODE",
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "AI_AGENT",
-)  # biến môi trường mà phiên agent mang
+# Biến môi trường mà phiên agent mang.
+STAGE_AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "AI_AGENT")
 STAGE_DIFF_UNKNOWN = "(nội dung khác bản trình)"  # vân tay lệch mà diff theo SHA không chỉ ra file (hay SHA mất)
 STAGE_HUMAN_ONLY = "chỉ người duyệt — chạy ở terminal của chủ dự án, ngoài phiên agent (ADR-0058)"
 # ADR-0069 (chủ dự án 2026-11-04, D-352): xt.yaml `stage_approval: agent` → agent tự nghiệm thu giai đoạn bằng `stage approve`
@@ -13526,13 +13580,10 @@ def stage_agent_approval(base: Path) -> bool:
 
 
 def _fetch_main_refs(base: Path) -> bool:
-    """Cập nhật `STAGE_MAIN_REFS` từ `origin` (AUD-SEC-625/637): chủ dự án tắt khoá trên remote thì phiên agent chưa
-    fetch không được dùng bản cũ của ref theo dõi. Fetch nhánh đầu tiên remote có; lỗi/mạng → False (fail-closed)."""
-    for ref in STAGE_MAIN_REFS:
-        branch = ref.split("/", 1)[1]
-        if _git(base, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/{ref}").returncode == 0:
-            return True
-    return False
+    """Cập nhật `STAGE_MAIN_REFS` từ `origin` (AUD-SEC-625/637), không hỏi người (`fetch_env`, AUD-HAR-891); lỗi → False."""
+    env = importlib.import_module("xt_merge_actor").fetch_env(sys.modules[__name__], base)
+    specs = (f"+refs/heads/{ref.split('/', 1)[1]}:refs/remotes/{ref}" for ref in STAGE_MAIN_REFS)
+    return any(_git(base, "fetch", "-q", "--no-tags", "origin", spec, env=env).returncode == 0 for spec in specs)
 
 
 def _main_key_is(base: Path, key: str, value: str, fresh: bool = False) -> bool:
@@ -13640,7 +13691,7 @@ def stage_problem(led: Any) -> str:
         isinstance(sub, dict) and bool(STAGE_SHA_RE.fullmatch(str(sub.get("sha", ""))))
     ):
         return "`submitted.sha` (SHA đầy đủ, 40/64 hex) phải có đúng khi `awaiting_approval`"
-    return _stage_history_problem(led)
+    return _stage_history_problem(led) or str(_sibling_imports("xt_stage_requests").history_problem(led))
 
 
 def read_stage(base: Path) -> Optional[Dict[str, Any]]:
@@ -13857,6 +13908,14 @@ def _stage_submit(led: Optional[Dict[str, Any]], sha: str, evidence: str, extra:
     return led
 
 
+def _stage_submit_checked(
+    led: Optional[Dict[str, Any]], expected: Optional[Dict[str, Any]], sha: str, evidence: str, extra: Dict[str, Any]
+) -> Dict[str, Any]:
+    if led != expected:
+        raise StageError("sổ giai đoạn đã đổi trong lúc kiểm bằng chứng; chạy lại `stage status` rồi trình đúng bản")
+    return _stage_submit(led, sha, evidence, extra)
+
+
 def _stage_reopen(led: Optional[Dict[str, Any]], reason: str) -> Dict[str, Any]:
     if led is None or led["status"] != "awaiting_approval":
         raise StageError("chỉ mở lại giai đoạn đang chờ duyệt")
@@ -13868,9 +13927,8 @@ def _stage_reopen(led: Optional[Dict[str, Any]], reason: str) -> Dict[str, Any]:
 def _stage_approve(
     led: Optional[Dict[str, Any]], sha: str, by: str, note: str, agent_base: Optional[Path] = None
 ) -> Dict[str, Any]:
-    """Duyệt bản đã trình. `agent_base` (khoá `stage_approval: agent` bật — ADR-0069) → bản trình phải còn nguyên trên cây
-    (vân tay/SHA khớp, không file đổi) với MỌI người duyệt: né biến môi trường agent không duyệt được bản đã đổi (review
-    harden F1); D-526: giai đoạn 2/3 cần thêm trần, ứng viên trên remote và bằng chứng đã đăng ký."""
+    """Duyệt bản đã trình. `agent_base` (ADR-0069) → cây phải khớp với MỌI người duyệt (review harden F1).
+    D-526: agent ở giai đoạn 2/3 cần thêm trần, ứng viên trên remote và bằng chứng đã đăng ký."""
     if led is None or led["status"] != "awaiting_approval":
         raise StageError("không có giai đoạn chờ duyệt — agent trình bằng `xt.py stage submit` trước")
     want = led["submitted"]["sha"]
@@ -14007,9 +14065,19 @@ def _stage_new_cycle(led: Optional[Dict[str, Any]], reason: str) -> Dict[str, An
     return led
 
 
+def _stage_revision(led: Optional[Dict[str, Any]]) -> Optional[str]:
+    return hashlib.sha256(json.dumps(led, sort_keys=True).encode()).hexdigest() if led is not None else None
+
+
+def _stage_expected(led: Optional[Dict[str, Any]], revision: Optional[str]) -> Optional[Dict[str, Any]]:
+    if revision is not None and revision != _stage_revision(led):
+        raise StageError("revision sổ giai đoạn đã đổi; đọc lại `stage status --json` rồi thử lại")
+    return led
+
+
 def _stage_print(led: Optional[Dict[str, Any]], as_json: bool) -> None:
     if as_json:
-        print(json.dumps({"ledger": STAGE_LEDGER, "stage": led}, ensure_ascii=False))
+        print(json.dumps({"ledger": STAGE_LEDGER, "stage": led, "revision": _stage_revision(led)}, ensure_ascii=False))
         return
     if led is None:
         print(f"Chưa dùng giai đoạn sản phẩm ({STAGE_LEDGER} vắng) — dự án mới: `xt.py stage init`")
@@ -14036,7 +14104,7 @@ def _agent_approve_stage(base: Path, led: Optional[Dict[str, Any]], args: argpar
         raise StageError(
             f"`stage approve` {STAGE_HUMAN_ONLY}; agent tự duyệt cần `{STAGE_APPROVAL_KEY}: agent` (ADR-0069)"
         )
-    return _stage_approve(led, args.sha, STAGE_AGENT_BY, args.note, base)
+    return _stage_approve(_stage_expected(led, args.expect_revision), args.sha, STAGE_AGENT_BY, args.note, base)
 
 
 def _stage_dispatch(
@@ -14051,22 +14119,27 @@ def _stage_dispatch(
         return lambda led: _stage_init(led, args.adopt, by, args.evidence or "")
     if cmd == "submit":
         sha = _stage_clean_head(base)
-        pending = _stage_submit(read_stage(base), sha, args.evidence, {})
+        expected = _stage_expected(read_stage(base), args.expect_revision)
+        pending = _stage_submit(copy.deepcopy(expected), sha, args.evidence, {})
         extra = {**_stage_submit_proof(base), "smoke": _stage_smoke(base, sha)}
         if pending["stage"] > 1 and _xt_keys(base).get("stage_approval_max") in {"2", "3"}:
             _, arts = _release_artifacts(base)
             extra["artifact_digest"] = _release_subject(base, arts, sha, tree_readable=False)[0]["digest"]
-        return lambda led: _stage_submit(led, sha, args.evidence, extra)
+        return lambda led: _stage_submit_checked(led, expected, sha, args.evidence, extra)
     if cmd == "reopen":
-        return lambda led: _stage_reopen(led, args.reason)
+        return lambda led: _stage_reopen(_stage_expected(led, args.expect_revision), args.reason)
     if cmd == "approve":
         if agent_session():
             return lambda led: _agent_approve_stage(base, led, args)
         lock = stage_agent_approval(base)
         by = _stage_by(base)
-        return lambda led: _stage_approve(led, args.sha, by, args.note, base if lock else None)
+        return lambda led: _stage_approve(
+            _stage_expected(led, args.expect_revision), args.sha, by, args.note, base if lock else None
+        )
     if cmd == "new-cycle":
-        return lambda led: _stage_new_cycle(led, args.reason)
+        return lambda led: _sibling_imports("xt_stage_requests").new_cycle(
+            sys.modules[__name__], led, args.reason, args.request_id, args.expect_revision
+        )
     return None
 
 
@@ -14498,10 +14571,6 @@ def _changed_exec_docs(root: Path, sha: str, docs: Set[str]) -> Set[str]:
     import xt_release_ops
 
     return xt_release_ops.changed_exec_docs(sys.modules[__name__], root, sha, docs)
-
-
-def _exec_doc_edited(root: Path, sha: str, path: str) -> bool:
-    return bool(_changed_exec_docs(root, sha, {path}))
 
 
 def review_debt(root: Path, status: Path) -> Tuple[List[str], List[str]]:
@@ -15750,12 +15819,12 @@ def _deploy_artifact_ok(artifact: Any) -> bool:
     )
 
 
-def _deploy_step_ok(step: Any) -> bool:
+def _deploy_step_ok(step: Any, codes: tuple[type, ...] = (int,)) -> bool:
     return (
         isinstance(step, dict)
         and step.keys() == {"cmd_sha256", "exit_code"}
         and _deploy_sha256(step["cmd_sha256"])
-        and type(step["exit_code"]) is int
+        and type(step["exit_code"]) in codes
     )
 
 
@@ -15788,7 +15857,7 @@ def _deploy_receipt_problem(receipt: Any) -> str:
         return "`result` hoặc `subject` không hợp lệ"
     if not isinstance(receipt["artifacts"], list) or not all(map(_deploy_artifact_ok, receipt["artifacts"])):
         return "`artifacts` không hợp lệ"
-    if not _deploy_step_ok(receipt["deploy"]):
+    if not _deploy_step_ok(receipt["deploy"], _xd("deploy_codes", receipt["result"])):  # SPEC-factory-deploy §5
         return "`deploy` không hợp lệ"
     for key in ("smoke", "rollback"):
         if receipt[key] is not None and not _deploy_step_ok(receipt[key]):
@@ -15850,8 +15919,11 @@ def _deploy_ledger_error(where: str, why: str) -> DeployError:
 
 def _check_deploy_state(env: str, state: Any) -> None:
     where = f"envs.{env}"
-    if not isinstance(state, dict) or state.keys() != {"current", "previous", "unknown"}:
+    if not isinstance(state, dict) or state.keys() - {"canary"} != {"current", "previous", "unknown"}:
         raise _deploy_ledger_error(where, "cần `current`, `previous` và `unknown`")
+    why = _xd("canary_problem", state["canary"]) if "canary" in state else ""  # SPEC-l4-canary §2.6
+    if why:
+        raise _deploy_ledger_error(f"{where}.canary", why)
     if type(state["unknown"]) is not bool or (state["unknown"] and state["current"] is not None):
         raise _deploy_ledger_error(where, "`unknown` phải là boolean và nếu true thì `current` phải là null")
     for key in ("current", "previous"):
@@ -15892,55 +15964,23 @@ def _validate_deploy_ledger(ledger: Any) -> Dict[str, Any]:
             raise _deploy_ledger_error("envs", "tên môi trường sai")
         _check_deploy_state(env, state)
     for index, receipt in enumerate(ledger["events"]):
-        why = _deploy_receipt_problem(receipt)
+        canary = isinstance(receipt, dict) and receipt.get("kind") == "canary"
+        why = _xd("canary_event_problem", receipt) if canary else _deploy_receipt_problem(receipt)
         if why:
             raise _deploy_ledger_error(f"events[{index}]", why)
     return ledger
 
 
-def _print_deploy_status(ledger: Dict[str, Any]) -> None:
-    if not ledger["envs"]:
-        print("Chưa có biên nhận triển khai.")
-    for env, state in sorted(ledger["envs"].items()):
-        if state["unknown"]:
-            print(f"{env}: chưa rõ bản đang phục vụ")
-        elif state["current"] is None:
-            print(f"{env}: chưa có biên nhận")
-        else:
-            current = state["current"]
-            print(f"{env}: {current['result']} {current['subject']['digest']}")
-
-
-def _deploy_metrics(ledger: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Tính số liệu từ các sự kiện còn giữ trong sổ, theo cùng bộ lọc với đầu ra trạng thái."""
-    grouped: Dict[str, List[Dict[str, Any]]] = {name: [] for name in ledger["envs"]}
-    for receipt in ledger["events"]:
-        grouped.setdefault(receipt["env"], []).append(receipt)
-    return {
-        name: {
-            "runs": len(events),
-            "rollback_rate": sum(event["result"] == "rolled_back" for event in events) / len(events) if events else 0.0,
-            "durations_seconds": [
-                (
-                    _dt.datetime.fromisoformat(event["finished"]) - _dt.datetime.fromisoformat(event["started"])
-                ).total_seconds()
-                for event in events
-            ],
-        }
-        for name, events in grouped.items()
-    }
-
-
 DEV_DRIVER = "node scripts/dev-preview.mjs"
 DEV_ACTIONS = ("deploy", "smoke", "digest", "rollback")
 
-# Hằng chính sách công khai của adapter, dùng chung với xt_deploy.
+# Hằng chính sách công khai của adapter, dùng chung với xt_deploy (`_ENV_HOOKS`, `_ENV_NETWORK` ở đó nối thêm).
 DEPLOY_ENV_DROP = frozenset(
     {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "NODE_OPTIONS", "NODE_PATH", "PERL5OPT", "PERL5LIB"}
     | {"RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"}
     | {"PERLLIB", "CDPATH", "MAKEFLAGS", "MAKEFILES", "GCONV_PATH", "HOSTALIASES", "RUBYGEMS_GEMDEPS"}
 )
-DEPLOY_ENV_DROP_PREFIX = ("LD_", "DYLD_", "PYTHON", "BASH_FUNC_", "XT_DEPLOY_", "GIT_")
+DEPLOY_ENV_DROP_PREFIX = ("LD_", "DYLD_", "PYTHON", "BASH_FUNC_", "XT_DEPLOY_", "XT_CANARY_", "GIT_")
 DEPLOY_ENV_SYSTEM = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "TMPDIR", "USER", "LOGNAME")
 DEPLOY_ENV_PASS_KEY = "deploy_env_pass"
 
@@ -16064,6 +16104,7 @@ class DevPreview:
     before_effect: Optional[Callable[[str], None]] = None
     touched: bool = False
     env_pass: Optional[Tuple[str, ...]] = None  # None: dev chưa khai allowlist, kế thừa có lọc
+    canary_env: dict[str, str] = field(default_factory=dict)  # đường canary (SPEC-l4-canary §2.3, D-749)
 
     @contextlib.contextmanager
     def workspace(self) -> Iterator[None]:
@@ -16082,7 +16123,7 @@ class DevPreview:
     def invoke(self, action: str) -> tuple[dict[str, Any], Optional[str]]:
         """digest đọc giá trị quan sát ở đích; không truyền sẵn đáp án. Sổ không giữ stdout/stderr."""
         cmd = self.commands[action] if self.commands is not None else f"{DEV_DRIVER} {action}"
-        env = deploy_command_env(os.environ, self.env_pass)
+        env = deploy_command_env(os.environ, self.env_pass) | self.canary_env  # đường canary (SPEC-l4-canary §2.3)
         paths = self.artifacts
         if self.commands is not None and action in ("deploy", "rollback"):
             _sibling_imports()
@@ -16146,32 +16187,6 @@ class DevPreview:
         return smoke, digest if step["exit_code"] == 0 else None
 
 
-def _dev_receipt(candidate: dict[str, Any], artifacts: list[dict[str, Any]], prior: str) -> dict[str, Any]:
-    run_id = os.environ.get("GITHUB_RUN_ID", "")
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    on_ci = os.environ.get("GITHUB_ACTIONS") == "true" and run_id.isdecimal()
-    return {
-        "env": "dev",
-        "subject": candidate,
-        "artifacts": artifacts,
-        "started": now_iso(),
-        "previous_digest": prior or None,
-        "url": "http://127.0.0.1:4317",
-        "deploy": None,
-        "rollback": None,
-        "smoke": None,
-        "served_digest": None,
-        "runner": {
-            "kind": "ci" if on_ci else "local",
-            "run_id": run_id if on_ci else None,
-            "run_url": f"https://github.com/{repo}/actions/runs/{run_id}"
-            if on_ci and re.fullmatch(r"[\w.-]+/[\w.-]+", repo)
-            else None,
-        },
-        "session": None,
-    }
-
-
 def _dev_restore(driver: DevPreview, receipt: dict[str, Any], explicit: bool) -> bool:
     step, _ = driver.invoke("rollback")
     receipt["rollback"] = step
@@ -16179,6 +16194,7 @@ def _dev_restore(driver: DevPreview, receipt: dict[str, Any], explicit: bool) ->
         receipt["deploy"] = step
     confirmed = None
     if step["exit_code"] == 0:
+        driver.canary_env = {}  # sau rollback_E: smoke/digest kiểm bản phục vụ trọn, không kèm biến canary (AUD-HAR-809)
         smoke, confirmed = driver.confirm()
         if explicit:
             receipt["smoke"] = smoke
@@ -16211,7 +16227,7 @@ def _dev_write(base: Path, ledger: dict[str, Any]) -> None:
 
 
 def _deploy_authorized_head(
-    base: Path, env: str, commands: dict[str, str], ledger: dict[str, Any], env_pass: Optional[Tuple[str, ...]]
+    base: Path, env: str, config: dict[str, str], ledger: dict[str, Any], env_pass: Optional[Tuple[str, ...]]
 ) -> str:
     if env == "dev":
         return ""
@@ -16220,8 +16236,8 @@ def _deploy_authorized_head(
 
     head = _release_git_stdout(base, "rev-parse", "--verify", "HEAD").strip()
     origin = xt_deploy.production_authority(sys.modules[__name__], base, env, head, ledger)
-    cfg = origin.cfg or {}
-    if _deploy_commands(cfg, env) != commands or env_pass is None or deploy_env_pass(cfg) != env_pass:
+    # Cả cấu hình đọc trước khoá phải trùng bản nhánh chính vừa xác thực — kể cả `canary_*`/`merge_autonomy` (AUD-HAR-757).
+    if origin.cfg != config or env_pass is None:
         raise DeployError("cấu hình triển khai đổi trong lúc kiểm")
     return head
 
@@ -16311,21 +16327,20 @@ def _dev_execute(
     packed = _packed_preview(env, commands)
     ledger = read_deploy_ledger(base)
     env_pass = deploy_env_pass(config)
-    approved = _deploy_authorized_head(base, env, commands, ledger, env_pass)
+    approved = _deploy_authorized_head(base, env, config, ledger, env_pass)
     slot = ledger["envs"].get(env, {"current": None, "previous": None, "unknown": False})
+    canary = None if explicit else _xd("canary_config", env, config, slot)  # None: đường cũ (SPEC-l4-canary S-816)
     current, previous = slot["current"], slot["previous"]
-    if explicit:
-        if previous is None:
-            raise DeployError(f"chưa có bản {env} trước để quay lui")
-        source = current or previous
-        subject, artifacts, target = source["subject"], source["artifacts"], previous
+    if explicit:  # đang canary: lùi về bản cũ đang phục vụ, không về `previous` (AUD-HAR-800, S-818)
+        subject, artifacts, target, after = _xd("rollback_plan", env, ledger, slot)
     else:
         subject, artifacts = _dev_candidate(base, packed=packed)
         target = current or previous
     prior_digest = target["subject"]["digest"] if target else ""
-    receipt = _dev_receipt(subject, artifacts, prior_digest)
+    receipt = _xd("dev_receipt", subject, artifacts, prior_digest)
     deploy_command_env(os.environ, env_pass)  # thiếu biến đã khai → dừng TRƯỚC khi đụng môi trường
     driver = DevPreview(base, state, timeout, subject, prior_digest, approved_head=approved, env_pass=env_pass)
+    driver.canary_env = _xd("rollback_env", slot) if explicit else {}  # run: không bao giờ chế độ canary (D-898)
     if not packed:
         url = _prepare_configured(
             driver, ledger, target, artifacts, env, commands, explicit, config.get(f"url_{env}", "")
@@ -16335,15 +16350,17 @@ def _dev_execute(
         check, _ = driver.invoke("candidate")
         if check["exit_code"]:
             raise DeployError("không xác nhận được dist/app.tgz từ mã hiện tại; chạy pnpm build rồi thử lại")
-
+    if canary is not None:
+        receipt, ok = _xd("canary_run", driver, ledger, slot, target, receipt, canary)
+        return receipt, ok
     ok = _apply_deployment(driver, ledger, slot, target, receipt, explicit)
     receipt["finished"] = now_iso()
     if receipt["result"] == "deployed":
         fallback = previous if prior_digest == subject["digest"] else target
         slot.update(current=receipt, previous=fallback, unknown=False)
     elif receipt["result"] == "rolled_back":
-        slot.update(current=target, previous=current if explicit else previous, unknown=False)
-    ledger["events"] = [*ledger["events"][-49:], receipt]
+        slot.update(current=target, previous=after if explicit else previous, unknown=False)
+    ledger["events"] = _xd("keep_events", ledger, _xd("rollback_events", env, slot, receipt))  # 50 mới nhất
     _dev_write(base, ledger)
     if env != "dev" and receipt["result"] == "rollback_failed":
         reason = f"Triển khai {env}: quay lui hỏng; chưa xác nhận được bản đang phục vụ."
@@ -16372,7 +16389,7 @@ def cmd_deploy_dev(args: argparse.Namespace) -> int:
     except (DeployError, OSError, ValueError, _ReleaseTreeError) as exc:
         print(f"✗ deploy {args.env}: {exc}", file=sys.stderr)
         return 126 if isinstance(exc, DevGuardDenied) else 2
-    print(json.dumps(receipt) if args.json else f"{args.env}: {receipt['result']} — {receipt['url']} ({DEPLOY_LEDGER})")
+    print(json.dumps(receipt) if args.json else _xd("run_line", base, args.env, receipt))  # canary: chưa phát hành
     return 0 if ok else 1
 
 
@@ -16393,9 +16410,9 @@ def cmd_deploy_status(args: argparse.Namespace) -> int:
         ledger["envs"] = {name: state for name, state in ledger["envs"].items() if name == env}
         ledger["events"] = [receipt for receipt in ledger["events"] if receipt["env"] == env]
     if args.json:
-        print(json.dumps({**ledger, "metrics": _deploy_metrics(ledger)}))
+        print(json.dumps({**ledger, "metrics": _xd("metrics", ledger)}))
     else:
-        _print_deploy_status(ledger)
+        _xd("print_status", ledger)
     return 0
 
 
@@ -17294,12 +17311,17 @@ def max_rethink_error(keys: Dict[str, str]) -> Optional[str]:
 
 
 def pr_rethink_cap(base: Path, pr: Dict[str, Any]) -> int:
-    """Trần `max_rethink` CHẶT hơn giữa cây làm việc và xt.yaml đã commit ở nhánh đích của PR (như `merge_autonomy_level`):
-    sửa tại chỗ chỉ siết được, nới (kể cả `0` = không trần) phải qua PR đã merge (review #380). `0` là lỏng nhất."""
-    work = rethink_cap(_xt_keys(base))
-    committed = rethink_cap(_committed_xt_keys(base, _pr_policy_ref(base, pr.get("baseRefName"))))
-    caps = [c for c in (work, committed) if c > 0]
-    return min(caps) if caps else 0
+    return pr_rethink_limit(base, pr).value
+
+
+def pr_rethink_limit(base: Path, pr: Dict[str, Any]) -> "Limit":
+    """Trần `max_rethink` CHẶT hơn giữa cây và xt.yaml đã commit ở nhánh đích của PR, kèm nguồn (`xt_rethink.limit`):
+    sửa tại chỗ chỉ siết được, nới (kể cả `0` = không trần) phải qua PR đã merge (review #380)."""
+    from xt_rethink import limit
+
+    branch, work = str(pr.get("baseRefName") or "main"), rethink_cap(_xt_keys(base))
+    ck = _committed_xt_keys(base, _pr_policy_ref(base, branch))
+    return limit(work, rethink_cap(ck), branch, bool(MAX_RETHINK_RE.fullmatch(ck.get(MAX_RETHINK_KEY, ""))))
 
 
 def rethink_count(rethinks: object) -> int:
@@ -17364,11 +17386,6 @@ def _reviewed_contents(window: List[Dict[str, Any]], merges: object, head: str, 
     alias[head] = [x for x in base_merge_of if isinstance(x, str)] if isinstance(base_merge_of, list) else []
     heads = {str(r.get("head")) for r in window if not r.get("inconclusive")}
     return {h for h in heads if not set(alias.get(h, [])) & heads}
-
-
-def review_rounds(reviews: List[Dict[str, Any]], rethinks: object = None) -> int:
-    """Số lượt review chưa sạch trong ngân sách (`review_window`)."""
-    return len(review_window(reviews, rethinks))
 
 
 def _pr_next_review(
@@ -17438,8 +17455,13 @@ def _pr_next_review(
         return act(
             "review",
             f"làn chuẩn: rà {since} (merge nhánh đích: `git show --remerge-diff`), rồi `xt.py pr reviewed`",
-            f"giao reviewer (năng lực cao hơn) rà {since}; xong: xt.py pr reviewed --pr {n} --head {head} --clean|--blocking"
-            " --reviewer-model <M> --author-model <M> [--reviewer-effort <E> --author-effort <E>]",
+            f"một điều phối viên chọn đúng một tuyến reviewer hoặc reviewer-alt theo /review; rà {since} ở head {head};"
+            " nếu đang có lượt rà cùng nghĩa vụ thì chờ kết quả, không gọi thêm;"
+            f" trước khi gọi: xt.py pr claim-review --pr {n} --head {head};"
+            " chỉ tiếp tục khi vẫn cần review ở cùng head và claim trả acquired;"
+            f" xong: xt.py pr reviewed --pr {n} --head {head} --clean|--blocking"
+            " --reviewer-model <M> --author-model <M> [--reviewer-effort <E> --author-effort <E>]"
+            f"; cuối cùng xt.py pr release-review --pr {n} --claim-id <ID>",
         )
     if gate["state"] == "blocking":
         if auto_merge:
@@ -17715,8 +17737,10 @@ def pr_next(
     review: ghi nợ — ADR-0059) · rethink (hết lượt mà review cuối chưa kết luận hoặc có `review_identity` — ADR-0053; PR cắt
     bản — ADR-0059 §6) · split-or-close (như `rethink` nhưng PR đã hết trần `max_rethink` — ADR-0061) · merge (ghim head) ·
     wait. Máy không bật auto-merge của GitHub (ADR-0036)."""
+    from xt_rethink import exhausted
+
     n, head = d.get("pr", ""), str(d.get("head", ""))
-    capped = 0 < max_rethink <= rethink_count(rec.get("rethinks")) and not d.get("release")
+    capped = exhausted(max_rethink, rethink_count(rec.get("rethinks")), d.get("release"))
     reviews = [r for r in rec.get("reviews", []) if isinstance(r, dict)]
     # Từng vào làn chuẩn hoặc từng có review báo lỗi chặn → chỉ merge khi review sạch ở head, bất kể làn hiện tại (bước 3).
     gate = review_gate(d, reviews, bool(rec.get("standard_seen")))
@@ -17846,9 +17870,9 @@ def model_family(name: str) -> str:
     head, _, ident = name.strip().lower().rpartition("/")  # tiền tố chỉ là nhà cung cấp của ID theo bảng (AUD-HAR-727)
     if ident in MODEL_TABLE.by_id and head in ("", MODEL_TABLE.vendor[ident]):
         return ident
-    name = _model_tail(name)
-    m = MODEL_FAMILY_RE.search(name)
-    return m.group(0).lower() if m else re.sub(r"[^a-z]+", "", name.lower())
+    tail = _model_tail(name)
+    fam = m.group(0).lower() if (m := MODEL_FAMILY_RE.search(tail)) else re.sub(r"[^a-z]+", "", tail.lower())
+    return name.strip().lower() if fam in MODEL_TABLE.by_id else fam  # dự phòng không ra ID của bảng (AUD-HAR-738)
 
 
 def _names_family(name: str) -> bool:
@@ -18084,9 +18108,11 @@ def _pr_rethink(args: argparse.Namespace, base: Path) -> int:
     except PrInputError as exc:
         print(f"✗ {exc}", file=sys.stderr)
         return 2
+    from xt_rethink import append, cap_error, exhausted
+
     d, data, rec = _pr_next_state(pr, base)
-    cap = pr_rethink_cap(base, pr)
-    key, action = str(d["pr"]), pr_next(d, bool(pr.get("autoMergeRequest")), rec, cap)["action"]
+    lim = pr_rethink_limit(base, pr)
+    key, action = str(d["pr"]), pr_next(d, bool(pr.get("autoMergeRequest")), rec, lim.value)["action"]
     if action not in ("debt", "rethink"):  # ADR-0059: hết lượt → `debt` (còn 🔴 thì thêm lần sửa ở đây) hoặc `rethink`
         print(
             f"✗ `pr next` của PR #{key} là `{action}`, không phải `debt`/`rethink` — làm bước đó trước", file=sys.stderr
@@ -18095,8 +18121,8 @@ def _pr_rethink(args: argparse.Namespace, base: Path) -> int:
     rethinks = _rec_rethinks(_pr_record(data, key))
     # ADR-0061: trần theo PR, kiểm TRƯỚC D-NNN (không bắt ghi quyết định vĩnh viễn rồi mới báo hết trần — review #380);
     # PR cắt bản miễn (ADR-0059 §6)
-    if 0 < cap <= len(rethinks) and not d.get("release"):
-        print(_rethink_cap_error(key, len(rethinks), cap), file=sys.stderr)
+    if exhausted(lim.value, len(rethinks), d.get("release")):
+        print(cap_error(key, len(rethinks), lim), file=sys.stderr)
         return 2
     problem = _rethink_problem(base, args.decision, key, rec, rethinks)
     if problem:
@@ -18113,34 +18139,12 @@ def _pr_rethink(args: argparse.Namespace, base: Path) -> int:
         if not error and not extra:
             entry["head"] = head
     full: List[int] = []
-    update_reviews(base, key, _rethink_append(entry, 0 if d.get("release") else cap, full))
+    update_reviews(base, key, append(entry, 0 if d.get("release") else lim.value, full))
     if full:  # tiến trình khác đã ghi lần rethink cuối trong lúc này (AUD-CODE-040)
-        print(_rethink_cap_error(key, full[0], cap), file=sys.stderr)
+        print(cap_error(key, full[0], lim), file=sys.stderr)
         return 2
     print(f"✓ PR #{key}: mở thêm một lần sửa theo {args.decision} — sửa hết, push, chạy lại `xt.py pr next --pr {key}`")
     return 0
-
-
-def _rethink_cap_error(key: str, used: int, cap: int) -> str:
-    return (
-        f"✗ PR #{key} đã dùng {used}/{cap} lần `pr rethink` (xt.yaml {MAX_RETHINK_KEY}, ADR-0061) — tách PR nhỏ hơn hoặc"
-        " đóng, ghi sổ phần đã học; không mở thêm lượt"
-    )
-
-
-def _rethink_append(entry: Dict[str, Any], cap: int, full: List[int]) -> RecFn:
-    """`fn` cho `update_reviews`: thêm `entry` vào `rethinks[]` sau khi kiểm lại trần TRÊN sổ đọc trong khoá — kiểm ngoài
-    khoá ở `_pr_rethink` để báo sớm; hai `pr rethink` đồng thời không cùng qua trần (AUD-CODE-040). Hết trần → None (không
-    ghi), số lần đã dùng vào `full`. `cap` 0 = không trần (cả PR cắt bản)."""
-
-    def fn(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        rethinks = _rec_rethinks(rec)
-        if 0 < cap <= len(rethinks):
-            full.append(len(rethinks))
-            return None
-        return {**rec, "rethinks": [*rethinks, entry]}
-
-    return fn
 
 
 # Tên file đổi, tách bằng NUL: `-z` không bọc nháy/escape tên nào (`core.quotePath=false` vẫn bọc tên có `"`, `\` hay ký
@@ -18745,7 +18749,6 @@ def cmd_pr_steward(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- pr stats (TD-4)
 
 PR_STATS_DAYS = 30
-PR_RUN_BAD = ("failure", "cancelled")
 PR_REVERT_RE = re.compile(r'Revert "|revert(\([^)]*\))?!?: ')
 RUNS_LISTING_CAP = (
     1000  # GitHub chỉ trả tối đa 1.000 kết quả mỗi truy vấn listing (chưa xác minh với tài liệu — không đọc được mạng)
@@ -19862,131 +19865,6 @@ def _bench_print(out: Dict[str, Any]) -> None:
         print("  ! chưa có ca đối kháng do reviewer khác họ model viết (AUTO-07)")
     for r in out["failures"]:
         print(f"  ✗ {r['status']}: {r['id']} ({', '.join(r['refs'])}) mong {r['expect']} — được {r['got']}")
-
-
-# --- mutate-guard (T-3655, AUD-TEST-051): coverage 100 % chưa chứng minh test bắt được đổi CHÍNH SÁCH của guard ---------
-MUTATE_FUNCS = ("decide", "policy_action", "apply_policy", "_strict_why")
-MUTATE_TESTS = ("tests.test_guard_corpus", "tests.test_guard_strict", "tests.test_guard_audit1019")
-MUTATE_WORDS = ("deny", "ask", "allow", "")
-MUTATE_FLIP: Dict[type, type] = {
-    ast.And: ast.Or,
-    ast.Or: ast.And,
-    ast.Eq: ast.NotEq,
-    ast.NotEq: ast.Eq,
-    ast.In: ast.NotIn,
-    ast.NotIn: ast.In,
-    ast.Is: ast.IsNot,
-    ast.IsNot: ast.Is,
-}
-
-
-class GuardMutator(ast.NodeTransformer):
-    """Đột biến chính sách trong các hàm `funcs` (kể cả hàm lồng): chữ quyết định `deny/ask/allow` → `""`, `""` →
-    `"deny"`, bỏ `not`, đảo `and↔or`, `==↔!=`, `in↔not in`, `is↔is not`. `target` = thứ tự chỗ đột biến được áp (−1 = chỉ
-    đếm); `sites` = mô tả từng chỗ theo thứ tự duyệt — lần đếm và lần áp duyệt cùng thứ tự nên số khớp nhau."""
-
-    def __init__(self, funcs: Sequence[str], target: int = -1) -> None:
-        self.funcs, self.target, self.depth = set(funcs), target, 0
-        self.sites: List[str] = []
-
-    def _site(self, node: ast.AST, desc: str, make: Callable[[], ast.AST]) -> ast.AST:
-        self.sites.append(f"dòng {getattr(node, 'lineno', 0)}: {desc}")
-        return ast.copy_location(make(), node) if len(self.sites) - 1 == self.target else node
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        inside = int(node.name in self.funcs)
-        self.depth += inside
-        self.generic_visit(node)
-        self.depth -= inside
-        return node
-
-    def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        if not self.depth or not isinstance(node.value, str) or node.value not in MUTATE_WORDS:
-            return node
-        new = "" if node.value else "deny"
-        return self._site(node, f"{node.value!r} → {new!r}", lambda: ast.Constant(new))
-
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
-        self.generic_visit(node)
-        if not self.depth or not isinstance(node.op, ast.Not):
-            return node
-        return self._site(node, "bỏ `not`", lambda: node.operand)
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
-        self.generic_visit(node)
-        flip = MUTATE_FLIP[type(node.op)]
-        if not self.depth:
-            return node
-        return self._site(node, f"{type(node.op).__name__} → {flip.__name__}", lambda: ast.BoolOp(flip(), node.values))
-
-    def visit_Compare(self, node: ast.Compare) -> ast.AST:
-        self.generic_visit(node)
-        flip = MUTATE_FLIP.get(type(node.ops[0]))
-        if not self.depth or flip is None or len(node.ops) != 1:
-            return node
-        op = flip
-        return self._site(
-            node,
-            f"{type(node.ops[0]).__name__} → {op.__name__}",
-            lambda: ast.Compare(node.left, [op()], node.comparators),
-        )
-
-
-def _mutant_run(guard: Path, funcs: Sequence[str], target: int, tests: Sequence[str], root: Path) -> int:
-    """MỘT mutant trong tiến trình này: nạp guard đã đột biến làm module `<tên file>` (test `import guard` nhận bản này)
-    rồi chạy `tests`; 0 = test vẫn xanh (mutant SỐNG), 1 = test đỏ (bị giết)."""
-    import unittest  # chỉ tiến trình con của mutate-guard cần
-
-    tree = GuardMutator(funcs, target).visit(ast.parse(guard.read_text(encoding="utf-8"), str(guard)))
-    mod = types.ModuleType(guard.stem)
-    mod.__file__ = str(guard)
-    sys.modules[guard.stem] = mod
-    exec(compile(ast.fix_missing_locations(tree), str(guard), "exec"), mod.__dict__)
-    sys.path[:0] = [str(root), str(guard.parent)]
-    suite = unittest.defaultTestLoader.loadTestsFromNames(list(tests))
-    return 0 if unittest.TextTestRunner(stream=io.StringIO(), failfast=True).run(suite).wasSuccessful() else 1
-
-
-def _mutant_outcome(cmd: List[str], root: Path, timeout: float) -> str:
-    try:
-        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        return "timeout"  # tính là bị giết (test treo khi chính sách đổi — vẫn là phát hiện)
-    return "survived" if r.returncode == 0 else "killed"
-
-
-def cmd_mutate_guard(args: argparse.Namespace) -> int:
-    """`mutate-guard`: đột biến chính sách của guard, mỗi mutant một tiến trình con chạy bộ test guard. Exit 0 khi mọi
-    mutant bị giết; 1 khi còn mutant sống (test chưa khoá hành vi đó); 2 khi không có chỗ đột biến hoặc bộ test đỏ ngay
-    khi chưa đột biến. Chỉ stdlib (thay mutmut — spike 2026-10-26 không chấm được, `docs/archive/ops/MUTATION-2026-10-26.md`)."""
-    base = project_dir()
-    guard = Path(args.guard) if args.guard else base / ".claude" / "hooks" / "guard.py"
-    funcs, tests = [f for f in args.functions.split(",") if f], [t for t in args.tests.split(",") if t]
-    if args.run_one is not None:
-        return _mutant_run(guard.resolve(), funcs, args.run_one, tests, base)
-    counter = GuardMutator(funcs)
-    counter.visit(ast.parse(guard.read_text(encoding="utf-8"), str(guard)))
-    sites = counter.sites
-    if not sites:
-        print(f"mutate-guard: không có chỗ đột biến trong {', '.join(funcs)} của {guard}", file=sys.stderr)
-        return 2
-    if args.list:
-        print("\n".join(f"{i:3}  {s}" for i, s in enumerate(sites)))
-        return 0
-    head = [sys.executable, self_entry(), "mutate-guard", "--guard", str(guard.resolve())]
-    head += ["--functions", ",".join(funcs), "--tests", ",".join(tests), "--run-one"]
-    if _mutant_outcome([*head, "-1"], base, args.timeout) != "survived":
-        print("mutate-guard: bộ test đỏ hoặc treo khi CHƯA đột biến — sửa test trước", file=sys.stderr)
-        return 2
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs or os.cpu_count() or 2)) as pool:
-        outcomes = list(pool.map(lambda i: _mutant_outcome([*head, str(i)], base, args.timeout), range(len(sites))))
-    alive = [s for s, o in zip(sites, outcomes) if o == "survived"]
-    if args.json:
-        print(json.dumps({"guard": str(guard), "mutants": len(sites), "survived": alive, "outcomes": outcomes}))
-    else:
-        print(f"mutate-guard: {len(sites)} mutant · giết {len(sites) - len(alive)} · sống {len(alive)}")
-        print("\n".join(f"  ✗ sống — {s}" for s in alive))
-    return 1 if alive else 0
 
 
 def cmd_autonomy_bench(args: argparse.Namespace) -> int:
@@ -22799,6 +22677,24 @@ def _trial_parser(
     return tsub.add_parser(name, help=what, epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter)
 
 
+def _add_perm_check(sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """`perm-check` (SPEC-perm-check, ADR-0171, T-5755): mã ở `xt_perm`, đây chỉ là móc; bộ cài thiếu mô-đun → không có lệnh."""
+    if sibling_exists("xt_perm.py"):
+        pqc = sub.add_parser("perm-check", help="thiếu quyền nào để chạy tới merge/canary, ai sửa, lệnh sửa (chỉ đọc)")
+        for flag in ("--json", "--strict", "--fix-plan", "--hook"):
+            pqc.add_argument(flag, action="store_true")
+        pqc.add_argument("--level", choices=[f"L{n}" for n in range(5)])
+        pqc.add_argument("--explain", metavar="PC-ID")
+        pqc.set_defaults(fn=lambda args: _sibling_imports("xt_perm").command(sys.modules[__name__], args))
+    if sibling_exists("xt_session.py"):  # SPEC-session-check §2.1, ADR-0172, T-5757: mã ở `xt_session`, đây chỉ là móc
+        psc = sub.add_parser("session-check", help="đối chiếu cấu hình phiên với session-profile.json (chỉ đọc)")
+        for flag in ("--json", "--strict", "--hook"):
+            psc.add_argument(flag, action="store_true")
+        psc.add_argument("--payload", metavar="FILE")
+        psc.add_argument("--explain", metavar="SC-ID")
+        psc.set_defaults(fn=lambda args: _sibling_imports("xt_session").command(sys.modules[__name__], args))
+
+
 def _add_perf_trial(ppsub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     """`perf trial start|prepare|finish|status|abort|log` (ADR-0071); gốc, cấu hình, công cụ do máy lấy — không `--base`."""
     ptr = ppsub.add_parser(
@@ -22866,6 +22762,12 @@ def _sibling_imports(name: str = "", missing: Any = None) -> Any:
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
     return importlib.import_module(name) if name and sibling_exists(f"{name}.py") else missing
+
+
+def _xd(name: str, *args: Any) -> Any:
+    """`xt_deploy.<name>(core, *args)`: phần triển khai nằm ở module riêng, xt.py chỉ giữ móc (trần dòng, D-740)."""
+    _sibling_imports()
+    return getattr(importlib.import_module("xt_deploy"), name)(sys.modules[__name__], *args)
 
 
 def _derived() -> Any:
@@ -22978,7 +22880,7 @@ def build_parser() -> argparse.ArgumentParser:
         _derived().register(sub, sys.modules[__name__])
     pv = sub.add_parser("validate")
     pv.add_argument(
-        "--stale", type=int, metavar="N", help="cảnh báo mọi 'xác minh YYYY-MM-DD' cũ hơn N ngày (AUD-DOC-177)"
+        "--stale", type=int, metavar="N", help="cảnh báo mọi 'xác minh/đọc/rà YYYY-MM-DD' cũ hơn N ngày (AUD-DOC-177)"
     )
     pv.add_argument("--today", help="ngày so cho --stale (YYYY-MM-DD; mặc định hôm nay)")
     pv.set_defaults(fn=cmd_validate)
@@ -23047,6 +22949,7 @@ def build_parser() -> argparse.ArgumentParser:
     pnx.add_argument("--pr", help="số/URL/nhánh của PR (mặc định PR của nhánh hiện tại)")
     pnx.add_argument("--pr-json", help="đọc JSON PR từ FILE hoặc - như merge-check")
     pnx.add_argument("--json", action="store_true")
+    (rvclaim := addon("review_claim")) and rvclaim.add_parsers(prsub, sys.modules[__name__])
     prv = prsub.add_parser(
         "reviewed", help="ghi kết quả review ở commit H vào .autopilot/reviews.json và đăng lên PR (ADR-0027)"
     )
@@ -23183,6 +23086,13 @@ def build_parser() -> argparse.ArgumentParser:
         action.add_argument("--env", required=True, help="môi trường trong deploy_envs")
         action.add_argument("--json", action="store_true", help="in receipt schema 1")
         action.set_defaults(fn=cmd_deploy_dev)
+    dc = dsub.add_parser("canary", allow_abbrev=False, help="cổng SLO của canary (SPEC-l4-canary)")
+    dc.add_argument("--env", required=True, help="môi trường trong canary_envs")
+    dc.add_argument("--json", action="store_true", help="in kết quả dạng JSON")
+    dc.set_defaults(fn=lambda a: int(_xd("cmd_canary", a)))
+    dh = dsub.add_parser("halt", allow_abbrev=False, help="kill switch của canary (SPEC-l4-canary)")
+    dh.add_argument("--env", required=True, help="môi trường trong canary_envs")
+    dh.set_defaults(fn=lambda a: int(_xd("cmd_halt", a)))
     prg = sub.add_parser(
         "registry",
         help="registry sản phẩm đích: lệch core/gói so với VERSION khung, ngoại lệ hết hạn (ADR-0068 lát E)",
@@ -23211,18 +23121,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="in JSON {revision, cases, false_green, groups, coverage, failures}"
     )
     pab.set_defaults(fn=cmd_autonomy_bench)
-    pmg = sub.add_parser(
-        "mutate-guard", help="đột biến chính sách guard, chạy bộ test guard mỗi mutant — exit 1 khi còn mutant sống"
-    )
-    pmg.add_argument("--guard", help="file guard (mặc định .claude/hooks/guard.py của dự án)")
-    pmg.add_argument("--functions", default=",".join(MUTATE_FUNCS), help="hàm được đột biến, cách nhau dấu phẩy")
-    pmg.add_argument("--tests", default=",".join(MUTATE_TESTS), help="tên test unittest, cách nhau dấu phẩy")
-    pmg.add_argument("--jobs", type=int, help="số mutant song song (mặc định: theo số nhân)")
-    pmg.add_argument("--timeout", type=float, default=300, help="giây tối đa mỗi mutant (quá = bị giết)")
-    pmg.add_argument("--list", action="store_true", help="chỉ liệt kê chỗ đột biến")
-    pmg.add_argument("--json", action="store_true", help="in JSON {guard, mutants, survived, outcomes}")
-    pmg.add_argument("--run-one", type=int, help=argparse.SUPPRESS)  # tiến trình con: một mutant (−1 = gốc)
-    pmg.set_defaults(fn=cmd_mutate_guard)
+    (mu := addon("mutate")) and mu.add_parsers(sub, sys.modules[__name__])  # mutate-guard (T-3655; T-5410 tách)
     pw = sub.add_parser("merge-watch", help="gọi merge-check định kỳ tới khi PR xong hoặc cần hành động (ADR-0021)")
     pw.add_argument("--pr", help="số/URL/nhánh của PR (mặc định PR của nhánh hiện tại)")
     pw.add_argument("--interval", type=int, default=30, help="giây giữa hai lần kiểm (mặc định 30)")
@@ -23409,15 +23308,21 @@ def build_parser() -> argparse.ArgumentParser:
     sin.add_argument("--evidence", default="", help="bằng chứng công nhận (tag, GO-NO-GO, URL)")
     ssm = ssub.add_parser("submit", allow_abbrev=False, help="trình bản HEAD (cây sạch) chờ người duyệt")
     ssm.add_argument("--evidence", required=True, help="cách chạy thử + bằng chứng tiêu chí")
+    ssm.add_argument("--expect-revision", help="revision từ stage status --json")
     sro = ssub.add_parser("reopen", allow_abbrev=False, help="người yêu cầu sửa: chờ duyệt → active cùng giai đoạn")
     sro.add_argument("--reason", required=True)
+    sro.add_argument("--expect-revision", help="revision từ stage status --json")
     sap = ssub.add_parser("approve", allow_abbrev=False, help="người duyệt đúng bản đã trình → mở giai đoạn kế")
     sap.add_argument("--sha", required=True, help="SHA (≥ 7 ký tự) của bản đã trình")
     sap.add_argument("--note", required=True, help="phạm vi/điều kiện duyệt")
+    sag = sap.add_mutually_exclusive_group()
+    sag.add_argument("--expect-revision", help="revision từ stage status --json")
     snc = ssub.add_parser("new-cycle", allow_abbrev=False, help="chu kỳ mới (bài toán lớn) sau khi xong giai đoạn 3")
     snc.add_argument("--reason", required=True)
+    snc.add_argument("--expect-revision", help="revision từ stage status --json")
+    snc.add_argument("--request-id", help="ID ổn định của lượt mở chu kỳ; cần --expect-revision")
     if sibling_exists("xt_design.py"):  # ADR-0106: khách duyệt thiết kế, sổ docs/autopilot/DESIGN.json
-        sap.add_argument("--design", action="store_true", help="duyệt bản thiết kế đã trình (chỉ người, ADR-0106)")
+        sag.add_argument("--design", action="store_true", help="duyệt bản thiết kế đã trình (chỉ người, ADR-0106)")
         ssd = ssub.add_parser("design-submit", allow_abbrev=False, help="trình bản thiết kế ở HEAD sạch chờ duyệt")
         ssd.add_argument("--evidence", required=True, help="tệp mockup/ảnh đã commit trong cây")
         ssub.add_parser("design-reopen", allow_abbrev=False).add_argument("--reason", required=True)
@@ -23462,7 +23367,7 @@ def build_parser() -> argparse.ArgumentParser:
     psc = sub.add_parser("static-check", help="kiểm tĩnh theo loại trên tệp của dự án (ADR-0099): nfc, …")
     psc.add_argument(
         "kind",
-        help="loại kiểm (ADR-0099): nfc credits tokens motion trace ac-trace sbom vex pii-vn i18n dedup-leak srm llms-txt design-evidence design-outcome eval-report eval-evidence",
+        help="loại kiểm (ADR-0099): nfc credits tokens motion trace ac-trace sbom vex pii-vn i18n invisible-chars dedup-leak srm llms-txt design-evidence design-outcome eval-report eval-evidence",
     )
     psc.add_argument("paths", nargs="*", help="tệp hoặc thư mục (mặc định thư mục hiện tại)")
     psc.add_argument("--opt", action="append", default=[], metavar="KHOÁ=GIÁ-TRỊ", help="tuỳ chọn của loại, lặp được")
@@ -23522,6 +23427,13 @@ def build_parser() -> argparse.ArgumentParser:
     routine = fsub.add_parser("routine-check", help="kiểm tín hiệu mới ở các clone trong registry và PR báo cáo")
     routine.add_argument("--from", dest="source", required=True, metavar="THƯ_MỤC_CLONE")
     routine.add_argument("--days", type=int, default=8)
+    enforce = fsub.add_parser(
+        "enforce", help="repo khung: kiểm báo cáo lỗi lịch sử đã sửa, chạy regression và đối chứng"
+    )
+    enforce.add_argument("mode", nargs="?", default="check", choices=("check", "run", "revert"))
+    enforce.add_argument("--report", default="docs/ops/ENFORCEMENT-REPORT.md")
+    enforce.add_argument("--only", action="append", default=[], metavar="ENF-NNN")
+    enforce.add_argument("--json", action="store_true")
     pfb.set_defaults(fn=cmd_feedback)
     phc = sub.add_parser("harness-check", help="lệnh kiểm chỉ đọc mục hàng rào: guard, settings, agents (T-2621)")
     phc.set_defaults(fn=cmd_harness_check)
@@ -23532,6 +23444,7 @@ def build_parser() -> argparse.ArgumentParser:
     pdr.add_argument("--drift", action="store_true", help="so manifest.json với bản cài và tag mới nhất (AUTO-06)")
     pdr.add_argument("--latest", help="tag mới nhất (vX.Y.Z) cho --drift; bỏ qua = hỏi gh api (fail-open)")
     pdr.set_defaults(fn=cmd_doctor)
+    _add_perm_check(sub)
     pp = sub.add_parser("perf", help="đo và so hiệu năng có thống kê, chặn gian lận số đo (LOOP-OPT-*)")
     ppsub = pp.add_subparsers(dest="perf_cmd", required=True)
     if sibling_exists("xt_field.py"):
@@ -23618,6 +23531,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"file không phải UTF-8 ({exc}) — XT_DEBUG=1 để xem chỗ đọc" if isinstance(exc, UnicodeDecodeError) else exc
         )
         print(f"✗ {why}", file=sys.stderr)
+        return 2
+    except ModuleNotFoundError as exc:  # cài dở: thiếu `xt_*` → exit 2 + lời nhắc; XT_DEBUG=1 để xem traceback
+        if os.environ.get("XT_DEBUG") or not (exc.name or "").startswith("xt_"):
+            raise
+        print(f"✗ thiếu mô-đun {exc.name} cạnh xt.py — cài lại khung (install.py)", file=sys.stderr)
         return 2
 
 

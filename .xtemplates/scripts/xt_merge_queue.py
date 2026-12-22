@@ -111,12 +111,16 @@ def _current_candidate(host: ModuleType, pr: dict[str, Any], target: RepoTarget,
         return _Candidate(False)
     behind = pr.get("mergeStateStatus") == "BEHIND"
     normalized = {**pr, "mergeStateStatus": "CLEAN"} if behind else pr
-    d, _ = host._merge_eval(normalized)
+    # Ứng viên cùng nhánh đích với PR đang xét — `_merge_eval` của PR đó vừa làm tươi chính sách; app chỉ đọc không fetch
+    # (AUD-HAR-864): ứng viên không fetch lại.
+    d, _ = host._merge_eval(normalized, refresh=False)
     if d["verdict"] not in _ELIGIBLE or d.get("hard") or d.get("stacked"):
         return _Candidate(False)
     if d.get("lane") != "derived" and host.steward_untrusted(pr):
         return _Candidate(False)
-    return _Candidate(True, behind and host._merge_eval(pr)[0]["verdict"] == "update", _oldest_check(pr))
+    # Chỉ PR sẽ merge ngay sau update mới không quá hạn: verdict thô `update` che `review` (AUD-CODE-071).
+    update = behind and d["verdict"] == "merge" and host._merge_eval(pr, refresh=False)[0]["verdict"] == "update"
+    return _Candidate(True, update, _oldest_check(pr))
 
 
 def _oldest_check(pr: dict[str, Any]) -> datetime | None:

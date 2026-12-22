@@ -160,6 +160,13 @@ def on_pr(core: ModuleType, base: Path, pr: Doc, d: Doc) -> None:
         append(core, base, sid, "merged", "pr next", n, {"merge_sha": sha if isinstance(sha, str) else None})
 
 
+def _serving(core: ModuleType, base: Path, receipt: Doc) -> bool:
+    """Biên nhận là bản `current` của môi trường trong sổ: lần cài vào canary (bản cũ vẫn là `current`) chưa phải phát
+    hành, lần thăng cấp mới là (SPEC-l4-canary §2.3 bước 4, AUD-HAR-769)."""
+    current = core.read_deploy_ledger(base)["envs"].get(receipt.get("env"), {}).get("current") or {}
+    return bool(current.get("finished") == receipt.get("finished") and current.get("subject") == receipt.get("subject"))
+
+
 def on_deploy(core: ModuleType, base: Path, receipt: Doc) -> None:
     """Receipt `deploy`: `artefact` khi lệnh triển khai đã chạy (quay lui chủ động không phải bản mới; cùng digest cùng
     lát không ghi lại), `deployed` khi bản phục vụ khớp. Lát = lát có `merged` trùng HEAD của bản dựng, không thì lát của
@@ -176,7 +183,7 @@ def on_deploy(core: ModuleType, base: Path, receipt: Doc) -> None:
     if not any(ev["kind"] == "artefact" and ev["ref"] == digest and ev["slice"] == sid for ev in evs):
         name = ", ".join(str(a.get("path")) for a in receipt.get("artifacts") or [])
         append(core, base, sid, "artefact", "deploy", digest, {"name": name})
-    if receipt.get("result") == "deployed":
+    if receipt.get("result") == "deployed" and _serving(core, base, receipt):
         where = f"{core.DEPLOY_LEDGER}@{receipt.get('finished')}"
         append(core, base, sid, "deployed", "deploy", str(receipt.get("env")), {"digest": digest, "receipt": where})
 

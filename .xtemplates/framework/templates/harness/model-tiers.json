@@ -39,10 +39,61 @@
   "reviewer": "top-1",
   "reviewer-alt": "top-1"
  },
+ "prices": {
+  "note": "Giá API theo lớp cho sổ lát (SPEC-slice-ledger §2.9, T-5502). Mỗi dải là 5 số USD/MTok theo thứ tự `order`; `long` áp khi prompt của lượt (vào + đọc + ghi cache) vượt `long_over` token. Chỉ khớp ID nguyên văn; model ngoài bảng là unknown. Thêm giá: đọc trang giá chính thức, đủ năm lớp, đổi as_of và source.",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "as_of": "2026-12-11",
+  "order": ["in", "cw5", "cw1h", "cr", "out"],
+  "models": {
+   "claude-fable-5-2": {"std": [8, 10, 16, 0.2, 40]},
+   "claude-opus-5-5": {"std": [4, 5, 8, 0.2, 20]},
+   "claude-sonnet-5-5": {"std": [2, 2.5, 4, 0.1, 10]},
+   "claude-haiku-5-5": {"std": [0.1, 0.125, 0.2, 0.01, 0.5], "long": [0.5, 0.625, 1, 0.05, 2.5], "long_over": 100000},
+   "claude-fable-5-1": {"std": [10, 12.5, 20, 0.25, 50]},
+   "claude-opus-4-8": {"std": [5, 6.25, 10, 0.5, 25]},
+   "claude-sonnet-5": {"std": [2, 2.5, 4, 0.2, 10]}
+  }
+ },
+ "eval_gate": {
+  "rule": "Đổi cấu hình định tuyến mà runtime dùng (bậc, nhà cung cấp, bí danh, ID) hoặc `roles` thì chạy bộ eval reviewer (suite), cập nhật `tiers_sha256` ở cùng commit, kèm số Recall/Noise mới hoặc lý do chưa chạy được (D-913, T-5779, T-5786). Giá và ngày đọc (`prices`, `as_of`) không đổi vân tay.",
+  "suite": "tests/fixtures/evaluation/reviewer-cases.json",
+  "procedure": "docs/ops/REVIEWER-EVAL.md",
+  "tiers_sha256": "b899ad85fdb4c204a964ad544c992b364243c8eb532024aebbe0468f1cd100e2"
+ },
+ "model_assumptions": [
+  {
+   "id": "MA-CORE-RULES",
+   "guard": "Nhắc luật lõi sau compaction (SessionStart/PreCompact hook nạp lại PROGRESS và luật lõi)",
+   "assumes": "Model sau nén vẫn làm theo luật lõi nếu được nhắc lại ở đầu ngữ cảnh mới; không giả định model nhớ luật qua tóm tắt.",
+   "evidence": ".claude/settings.json",
+   "on_model_change": "Chạy bộ eval reviewer và đo lại tỉ lệ vi phạm luật lõi sau compaction trước khi bỏ nhắc."
+  },
+  {
+   "id": "MA-EARLY-STOP",
+   "guard": "Chống dừng sớm (Stop hook đòi bằng chứng `loop verify` trước khi kết thúc)",
+   "assumes": "Model có thể khai xong khi chưa có bằng chứng; hook là hàng rào, không phải lời nhắc.",
+   "evidence": ".claude/settings.json",
+   "on_model_change": "Giữ hook; chỉ cân nhắc nới khi có số liệu khai xong sai trên model mới."
+  },
+  {
+   "id": "MA-EFFORT-CEILING",
+   "guard": "Trần effort của reviewer (ADR-0110; `xt_review_ceiling.py`, `doctor`)",
+   "assumes": "Effort khai ở frontmatter agent là mức yêu cầu, không phải mức thực mọi lượt; số đo ở docs/ops/MODEL-CHANGE.md §3 cho thấy hai mức lệch nhau.",
+   "evidence": "scripts/xt_review_ceiling.py",
+   "on_model_change": "Đọc lại thang effort của model mới ở nguồn chính thức, cập nhật trần và bảng bậc, rồi chạy bộ eval."
+  },
+  {
+   "id": "MA-AUTO-COMPACT",
+   "guard": "`autoCompactWindow` 500000 (D-613, D-779)",
+   "assumes": "Cửa sổ ngữ cảnh và chất lượng ở độ dài lớn của model hiện tại; PreCompact hook ghi checkpoint trước khi nén.",
+   "evidence": ".claude/settings.json",
+   "on_model_change": "Xét lại ngưỡng khi cửa sổ hoặc giá lớp cache đổi (`prices`)."
+  }
+ ],
  "main_session": {
-  "plan_spec_decision": "top-1",
-  "write_code": "top-1",
+  "model": "user-choice",
+  "recommended": "top-2",
   "write_code_max_effort": "xhigh",
-  "top_opt_in": "Fable (top) chỉ khi chủ dự án bật cho phiên lập PLAN/SPEC; viết code vẫn ở top-1 (D-605)"
+  "note": "Phiên chính là model người dùng chọn (/model), khung khuyến nghị top-2 (main.recommended của session-profile.json), không ép, không đòi đổi bậc trước khi viết code (LOOP-ORCH-019, D-752, ADR-0172; thay plan_spec_decision/write_code top-1 của D-605)"
  }
 }

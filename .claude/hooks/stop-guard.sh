@@ -3,6 +3,10 @@
 # CHỈ từ bằng chứng trên đĩa (.autopilot/state.json + evidence/ + PLAN.md), không tin lời model.
 # Toàn bộ logic ở `xt.py loop hook-stop` (có test). Hook này chỉ chuyển stdin và fail-open.
 # Claude Code tự ngắt sau 8 lần chặn liên tiếp không có tool call (CLAUDE_CODE_STOP_HOOK_BLOCK_CAP).
+# Nhánh chống dừng sớm (SPEC-session-check §2.5, T-5759, `xt_session.stop_nudge`): vòng KHÔNG bật mà PLAN còn task tự làm
+# được → chặn một lần mỗi chuỗi Stop (`stop_hook_active` true → cho dừng, không đếm), ≤ 3 lượt liên tiếp không có
+# `loop record`, sau đó báo một lần rồi ngừng nhắc; không bao giờ defer (D-898). `loop defer`/`loop block`/chờ người/
+# hết ngân sách → cho dừng; `loop stop` chỉ có tác dụng khi vòng còn bật (vòng đã `done` giữ `done`). Vòng bật: luật cũ.
 set -uo pipefail
 . "$(dirname "$0")/_lib.sh"
 

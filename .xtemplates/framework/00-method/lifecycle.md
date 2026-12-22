@@ -1,7 +1,7 @@
 ---
 title: Vòng đời dự án và các cổng
 kind: method
-updated: 2026-11-29
+updated: 2026-12-17
 ---
 
 # Vòng đời dự án và các cổng
@@ -23,7 +23,7 @@ updated: 2026-11-29
 | G7 | **Kiểm & phát hành (Verify & Release)** | Đủ tốt để người thật dùng chưa? | Báo cáo GO/NO-GO; E2E luồng chính; bảo mật; hiệu năng; a11y; tài liệu; kế hoạch rollback | `xt.py release-check` GO (gom `blueprint-status --strict --run`, sổ audit `--strict`, kiểm lại cuối); 0 mục BLOCKER |
 | G8 | **Vận hành & tiến hoá (Operate)** | Có chạy ổn và tốt dần lên không? | SLO + cảnh báo; runbook; quy trình sự cố; post-mortem; lịch bảo trì phụ thuộc | Cảnh báo đã thử kích hoạt; backup đã thử khôi phục |
 
-**Trước G0 — dự án làm cho khách** (lời mời, hồ sơ yêu cầu; ADR-0106): chào giá bằng `PROPOSAL.md` (mẫu [`../templates/PROPOSAL.md`](../templates/PROPOSAL.md), `PM-PLAN-019`) — hiểu yêu cầu, phạm vi, công nghệ ghép thử, tiến độ theo cổng, ước lượng có khoảng. Chưa thiết kế, chưa code tới khi khách chấp nhận. Khi hợp đồng có khách duyệt thiết kế, `PROJECT.md` khai `Duyệt thiết kế: khách` (`UX-DS-023`): cuối G4 trình bản thiết kế, **người** ghi lời duyệt của khách bằng `xt.py stage approve --design`; trước đó máy không cho chạy task `(ui: yes)`.
+**Trước G0 — dự án làm cho khách** (lời mời, hồ sơ yêu cầu; ADR-0106): chào giá bằng `PROPOSAL.md` (mẫu [`../templates/PROPOSAL.md`](../templates/PROPOSAL.md), `PM-PLAN-019`) — hiểu yêu cầu, phạm vi, công nghệ ghép thử, tiến độ theo cổng, ước lượng có khoảng. Chưa thiết kế, chưa code tới khi khách chấp nhận. Khi hợp đồng có khách duyệt thiết kế, `PROJECT.md` khai `Duyệt thiết kế: khách` (`UX-DS-023`): cuối G4 trình bản thiết kế, **người** ghi lời duyệt của khách bằng `xt.py stage approve --design`; trước đó máy không cho chạy task `(ui: yes)` và `(design: yes)`. Sản phẩm mới muốn duyệt prototype chạy được trước khi làm backend: [Design-First](../06-design-ux/design-first-prototype-workflow.md).
 
 ## Quy tắc chung của cổng
 

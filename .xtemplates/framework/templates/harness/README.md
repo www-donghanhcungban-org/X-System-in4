@@ -31,7 +31,7 @@ thật (2026-11-05: Codex CLI 0.147.0 có trên máy dev nhưng chạy nó tốn
 | [`copilot-xt.json`](copilot-xt.json) | `.github/hooks/xt.json` | `preToolUse` (lỗi = chặn, hết giờ = cho qua); Copilot cũng đọc `.claude/settings.json` — chạy hai lần, quyết định vẫn đúng |
 | [`grok-xt.json`](grok-xt.json) | `.grok/hooks/xt.json` | `PreToolUse` (chỉ deny tường minh chặn); matcher gồm tên thật `run_terminal_command`/`search_replace` (research §9) ngoài bí danh tên Claude — `write_file` vẫn chưa xác minh (2026-11-03); hook `.claude` cũng được nạp khi đã tin cậy |
 | [`opencode-xt.ts`](opencode-xt.ts) | `.opencode/plugins/xt.ts` | OpenCode **1.x** (`--harness opencode`, mặc định): plugin `tool.execute.before`, `throw` khi deny; hook có thể không chạy ở `opencode run` (chưa xác minh bản 1.19.5) |
-| [`opencode-v2-xt.ts`](opencode-v2-xt.ts) | `.opencode/plugins/xt.ts` | OpenCode **2.x** (`--harness opencode2`), **thử nghiệm**, chưa chạy thật trên 2.x: `Plugin.define` của `@opencode/plugin`, `ctx.tool.hook("execute.before")` gửi `xt_adapter.py opencode2`, `throw` khi deny; adapter lỗi → chặn tool chạy lệnh/ghi. Cách chặn đọc từ mã nguồn tag v2.4.3, tài liệu chưa ghi. **Không có hook đầu phiên**: 2.x chưa có hợp đồng như SessionStart nên mẫu không nạp PROGRESS |
+| [`opencode-v2-xt.ts`](opencode-v2-xt.ts) | `.opencode/plugins/xt.ts` | OpenCode **2.x** (`--harness opencode2`), **thử nghiệm**, chưa chạy thật trên 2.x: `Plugin.define` của `@opencode/plugin`, `ctx.tool.hook("execute.before")` gửi `xt_adapter.py opencode2`, `throw` khi deny; `"execute.after"` nhớ thư mục tool `cd` đã tới (`cwds`) để đường tương đối được xét ở đó; adapter lỗi → chặn tool chạy lệnh/ghi. Cách chặn đọc từ mã nguồn tag v2.4.3, tài liệu chưa ghi. **Không có hook đầu phiên**: 2.x chưa có hợp đồng như SessionStart nên mẫu không nạp PROGRESS |
 
 ## Ma trận host (T-5118; nguồn: bản đối chiếu host trong research của repo khung ngày 2026-11-28, mục 4.2, mức b; không đi theo vào dự án đích)
 
@@ -89,12 +89,12 @@ bản cũ. Sửa skill/agent ở `.claude/` thì chạy lại `install.py --harn
 
 **Tin cậy:** hook dự án chỉ chạy sau khi người tin cậy bằng `/hooks` (theo hash — đổi `hooks.json` phải tin cậy lại);
 chưa tin cậy thì Codex bỏ qua cả lớp `.codex/`. **Giới hạn:** chỉ `PreToolUse` (không Stop hook — vòng "chạy đến khi
-xong" của `/autopilot` không có ở Codex, dùng `loop run --agent codex`); `ask` không hỗ trợ; khi agent kế thừa cùng model phiên, luật `LOOP-ORCH-005` đòi effort reviewer cao hơn và effort thực tế của cả hai phải được khai; `maxTurns` (reviewer 120) **không** sang Codex (`agent_toml` không map, khoá TOML chưa xác nhận); tool đọc tệp không qua adapter; mức hỗ trợ vẫn **thử nghiệm**.
+xong" của `/autopilot` không có ở Codex, dùng `loop run --agent codex`); `ask` không hỗ trợ (`XT_GUARD_POLICY=strict`: adapter đổi `ask` thành chặn ở mọi host); khi agent kế thừa cùng model phiên, luật `LOOP-ORCH-005` đòi effort reviewer cao hơn và effort thực tế của cả hai phải được khai; `maxTurns` (reviewer 120) **không** sang Codex (`agent_toml` không map, khoá TOML chưa xác nhận); tool đọc tệp không qua adapter; mức hỗ trợ vẫn **thử nghiệm**.
 Từ ADR-0098, bậc model của từng agent nằm ở [`model-tiers.json`](model-tiers.json) (bảng bậc theo nhà cung cấp và vai); agent Codex dùng bảng này trong gương khung và ở dự án bật `--codex-models`. Reviewer ghim `high`, executor thường mặc định `medium` khi ghim model, executor sâu dùng `medium` ở cùng bậc với reviewer.
 
 ## Bảng bậc model theo harness (ADR-0098, D-559)
 
-Review và rà code dùng **bậc thấp hơn đúng một nấc so với bậc cao nhất** của harness (`top-1`); model nhẹ nhất (`bottom`) chỉ cho tra cứu chỉ đọc (`explore`) và việc cơ học có Gate máy (`executor-mech`, D-605); phiên chính lập PLAN/SPEC ở `top-1`, `top` chỉ khi chủ dự án bật. Dữ liệu và ngày đọc ở `model-tiers.json`; các ID Codex được đối chiếu với danh mục CLI ngày 2026-11-27 và so theo bậc của X-Templates (ADR-0114).
+Review và rà code dùng **bậc thấp hơn đúng một nấc so với bậc cao nhất** của harness (`top-1`); model nhẹ nhất (`bottom`) chỉ cho tra cứu chỉ đọc (`explore`) và việc cơ học có Gate máy (`executor-mech`, D-605); phiên chính là model người dùng chọn, khung khuyến nghị `top-2`, không ép (`LOOP-ORCH-019`, ADR-0172). Dữ liệu và ngày đọc ở `model-tiers.json`; các ID Codex được đối chiếu với danh mục CLI ngày 2026-11-27 và so theo bậc của X-Templates (ADR-0114).
 
 | Harness (adapter) | `top` | `top-1` (rà code) | `bottom` (tra cứu, cơ học) | Trạng thái bậc |
 |---|---|---|---|---|

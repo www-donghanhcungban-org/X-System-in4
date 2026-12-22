@@ -1,7 +1,7 @@
 ---
 title: Mẫu POST-MORTEM
 kind: template
-updated: 2026-11-21
+updated: 2026-12-19
 ---
 
 # Mẫu POST-MORTEM.md
@@ -20,6 +20,7 @@ updated: 2026-11-21
 | Điều phối | <tên> · Người viết: <tên> · Review: <tên> ngày <...> |
 | Trạng thái | Nháp / Đã review / Đã đóng (mọi hành động xong) |
 | Liên kết | issue sự cố #<n> · cảnh báo <tên> · RK-<NNN> (nếu rủi ro đã biết) |
+| PR gây lỗi | #<số PR đã merge đưa nguyên nhân vào, nếu biết> — chạy `incident check <tệp> --introduced-by <số PR>` để sổ lát đếm lỗi lọt (`escaped_after_merge`); chưa biết thì ghi "chưa rõ" |
 
 ## 1. Tóm tắt (3 câu)
 <Chuyện gì xảy ra, ảnh hưởng ai, đã khôi phục bằng cách nào.>

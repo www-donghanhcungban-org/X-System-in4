@@ -242,6 +242,15 @@ def closure_report(path: Path, specs: list[str], top: int = DEFAULT_TOP) -> dict
     }
 
 
+def parse_python(path: Path) -> tuple[ast.Module | None, str]:
+    """Đọc và phân tích một tệp Python thành cây AST. Không dùng được (đọc lỗi, cú pháp hỏng, ký tự NUL, quá sâu) →
+    `(None, tên lớp lỗi)`; tên lớp lỗi không chứa đường dẫn. Một chỗ cho `symbols_for` và đồ thị import (T-5403)."""
+    try:
+        return ast.parse(path.read_bytes(), str(path)), ""
+    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        return None, type(exc).__name__
+
+
 def symbols_for(base: Path, files: list[str]) -> dict[str, list[dict[str, Any]]]:
     """Định nghĩa cấp tệp (tên, loại, dòng đầu, số dòng) của từng tệp `.py` trong `files`, cho `xt.py context --symbols`.
     Cùng bộ phân tích với `--closure`; đọc lại mỗi lần, không cache bền. Bỏ qua tệp không phải `.py`, thư mục, tệp
@@ -252,9 +261,8 @@ def symbols_for(base: Path, files: list[str]) -> dict[str, list[dict[str, Any]]]
         path = (root / rel).resolve()
         if path.suffix != ".py" or not path.is_relative_to(root) or not path.is_file():
             continue
-        try:
-            tree = ast.parse(path.read_bytes(), str(path))
-        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+        tree, _ = parse_python(path)
+        if tree is None:
             continue
         out[rel] = [
             {

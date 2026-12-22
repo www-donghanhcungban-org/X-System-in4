@@ -230,11 +230,30 @@ def stall_note(base: Path) -> str:
 
 def run_turn(core: ModuleType, cmd: list[str], base: Path, timeout: float | None) -> bool:
     """Một lượt `claude -p` ở stream-json: in lời kết, ghi mỗi từ chối vào sổ dưới nhãn của lần chạy. Trả True để nơi
-    gọi biết lượt đã chạy (stub khi thiếu module trả None → nơi gọi tự chạy agent)."""
-    proc = subprocess.run(
-        cmd, cwd=base, timeout=timeout, check=False, stdout=subprocess.PIPE, text=True, errors="replace"
-    )
-    print(stream_result(proc.stdout), flush=True)
-    for d in stream_denials(proc.stdout):
-        record(core, base, json.dumps({**d, "reason": "permission_denials (loop run)", "session_id": _run_tag()}))
+    gọi biết lượt đã chạy (stub khi thiếu module trả None → nơi gọi tự chạy agent; AUD-HAR-733). Quá giờ: phần đầu ra đã
+    nhận vẫn được xử lý rồi ném lại `TimeoutExpired` cho nơi gọi (AUD-HAR-732) — sự kiện `result` thường chưa tới nên
+    thường không còn gì; từ chối giữa lượt do hook `PermissionDenied` ghi."""
+    try:
+        proc = subprocess.run(
+            cmd, cwd=base, timeout=timeout, check=False, stdout=subprocess.PIPE, text=True, errors="replace"
+        )
+    except subprocess.TimeoutExpired as exc:
+        _finish(core, base, _partial(exc.stdout))
+        raise
+    _finish(core, base, proc.stdout)
     return True
+
+
+def _partial(raw: object) -> str:
+    """Đầu ra dở của `TimeoutExpired` (POSIX: bytes chưa giải mã dù `text=True`; Windows: chuỗi; chưa có gì: None)."""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return raw if isinstance(raw, str) else ""
+
+
+def _finish(core: ModuleType, base: Path, out: str) -> None:
+    """In lời kết (nếu có) và ghi mỗi từ chối của đầu ra stream-json vào sổ dưới nhãn của lần chạy."""
+    if text := stream_result(out):
+        print(text, flush=True)
+    for d in stream_denials(out):
+        record(core, base, json.dumps({**d, "reason": "permission_denials (loop run)", "session_id": _run_tag()}))

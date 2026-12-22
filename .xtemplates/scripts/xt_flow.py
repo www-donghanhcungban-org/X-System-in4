@@ -11,6 +11,7 @@ import math
 import os
 import re
 import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -128,7 +129,30 @@ def optimization(base: Path, head: str | None) -> Doc:
     }
 
 
-def _completed_step(base: Path, env_states: Doc) -> tuple[str, str, str]:
+def _deployment_drift(targets: list[str], env_states: Doc, facts: Doc) -> tuple[str, str, str] | None:
+    """So receipt của các đích đã có current với ứng viên release đủ định danh."""
+    release = facts.get("release_snapshot")
+    if (
+        release is not None
+        and release["head"] == facts["head"]
+        and release["reported_tree"] == "PASS"
+        and xt._deploy_subject_ok(release.get("reported_subject"))
+    ):
+        candidate = release["reported_subject"]
+        for env in targets:
+            serving = env_states[env]["current"]["subject"]
+            if (serving["content"], serving["digest"]) != (candidate["content"], candidate["digest"]):
+                return (
+                    "check-deployment-drift",
+                    "coordinator",
+                    f"Receipt hiện hành ở {env} không khớp content/digest của ứng viên release. "
+                    "Đọc deploy status và kiểm bản đang phục vụ tại đích; đối chiếu quyết định phát hành/rollback, "
+                    "chuẩn bị rollout đúng quyền nếu cần. Không báo ứng viên đã phát hành hoặc tự deploy.",
+                )
+    return None
+
+
+def _completed_step(base: Path, env_states: Doc, facts: Doc) -> tuple[str, str, str]:
     targets = [name for name in xt._deploy_env_names(base) if name in ("prod", "production")]
     if not targets:
         return (
@@ -136,6 +160,25 @@ def _completed_step(base: Path, env_states: Doc) -> tuple[str, str, str]:
             "project-owner",
             "Chu kỳ đã kết thúc. Chủ dự án có thể chọn mục tiêu mới trước khi mở chu kỳ.",
         )
+    # Ưu tiên sự cố ở mọi đích trước canary mở hoặc một lần phát hành mới.
+    for env in targets:
+        if env_states.get(env, {}).get("unknown"):
+            return (
+                "check-deployment-unknown",
+                "coordinator",
+                f"Chưa rõ bản đang phục vụ ở {env}. Đọc xt.py deploy status --env {env} --json, "
+                "đối chiếu digest/smoke tại đích và giao xử lý sự cố theo runbook cho người hoặc pipeline được cấp quyền. "
+                "Không khởi động deploy mới hay báo phát hành thành công khi chưa xác nhận trạng thái.",
+            )
+    for env in targets:
+        if (env_states.get(env, {}).get("canary") or {}).get("state") == "canary":
+            return (
+                "check-canary",
+                "coordinator",
+                f"Canary ở {env} chưa có quyết định cuối. Đọc xt.py deploy status --env {env} --json; "
+                f"để người hoặc pipeline được cấp quyền chạy xt.py deploy canary --env {env} --json theo runbook. "
+                "Nếu wait/hold, giữ trạng thái chờ; không triển khai chồng hoặc báo đã phát hành.",
+            )
     for env in targets:
         if not env_states.get(env, {}).get("current"):
             return (
@@ -144,30 +187,66 @@ def _completed_step(base: Path, env_states: Doc) -> tuple[str, str, str]:
                 f"Sổ chưa xác nhận bản hiện hành ở {env}. Chạy xt.py release-check --json cho bản sau tối ưu, "
                 f"xt.py admin-plan --json và rollout-drill --env {env}. Chuyển bằng chứng cho pipeline được ủy quyền theo runbook.",
             )
+    if drift := _deployment_drift(targets, env_states, facts):
+        return drift
     return (
         "check-operations",
         "coordinator",
         f"Đối chiếu bản sau tối ưu với receipt hiện hành ở {', '.join(targets)}. Theo runbook, chạy xt.py ops-check "
-        "cho từng môi trường với dữ liệu thực địa và ngưỡng SLO đã thống nhất trước khi tăng tải hay mở chu kỳ mới.",
+        "cho từng môi trường với dữ liệu thực địa và ngưỡng SLO đã thống nhất trước khi tăng tải hay mở chu kỳ mới. "
+        "Không coi receipt cũ hoặc báo cáo thiếu định danh ứng viên là bằng chứng đã phát hành ứng viên hiện tại.",
+    )
+
+
+def _flow_action(name: str, owner: str, reason: str) -> Doc:
+    return {"action": name, "owner": owner, "reason": reason, "missing": []}
+
+
+def _stage3_action(facts: Doc, opt: Doc) -> Doc:
+    release = facts.get("release_snapshot")
+    if (
+        release is not None
+        and release["head"] == facts["head"]
+        and release["reported_tree"] == "PASS"
+        and release["reported_perf"] == "PASS"
+    ):
+        return _flow_action(
+            "check-stage3-readiness",
+            "coordinator",
+            "Báo cáo release đã đối chiếu ứng viên ghi perf PASS; chưa xác minh lại phép đo hay mục tiêu. "
+            "Kiểm mục tiêu, bằng chứng perf và mọi cổng giai đoạn 3. Nếu đạt, trình đúng ứng viên "
+            "không cần diff tối ưu; nếu chưa đạt, đo lại hoặc chạy /optimize. Không tự duyệt.",
+        )
+    if not opt["config_blob_at_head"]:
+        return _flow_action(
+            "measure-baseline",
+            "coordinator",
+            "Đối chiếu mục tiêu hiệu năng và chạy xt.py release-check --json trên ứng viên hiện tại. "
+            "Nếu perf PASS và đã đạt mục tiêu, tiếp tục các cổng giai đoạn 3 không cần diff tối ưu. "
+            "Nếu thiếu bằng chứng hoặc chưa đạt, đo baseline; chỉ khi cần phép thử mới ghi perf/trial.json và chạy /optimize.",
+        )
+    return _flow_action(
+        "optimize",
+        "coordinator",
+        "Đối chiếu mục tiêu hiệu năng và chạy xt.py release-check --json trên ứng viên hiện tại. "
+        "Nếu perf PASS và đã đạt mục tiêu, tiếp tục các cổng giai đoạn 3 không cần diff tối ưu. "
+        "Nếu chưa đạt, dùng xt.py perf trial status kiểm đúng commit gốc rồi chạy /optimize với PLAN; thiếu bằng chứng hoặc N/A không là PASS.",
     )
 
 
 def next_action(base: Path, stage: Doc | None, facts: Doc, opt: Doc, env_states: Doc) -> Doc:
-    def action(name: str, owner: str, reason: str) -> Doc:
-        return {"action": name, "owner": owner, "reason": reason, "missing": []}
-
     if stage is None:
-        return action(
+        return _flow_action(
             "stage-init",
             "coordinator",
             "Dự án mới chạy xt.py stage init. Dự án đang vận hành cần chủ dự án xác định giai đoạn để adopt.",
         )
     if stage["status"] == "completed":
-        return action(*_completed_step(base, env_states))
+        return _flow_action(*_completed_step(base, env_states, facts))
     if stage["status"] == "awaiting_approval":
         observed = facts["stage"]
         if observed["changed"] != []:
-            return action(
+            return _flow_action(
                 "check-submission",
                 "coordinator",
                 "Chưa xác nhận được cây hiện tại khớp bản đã nộp. Đối chiếu xt.py stage status; nếu đã đổi, mở lại và trình đúng bản.",
@@ -176,32 +255,22 @@ def next_action(base: Path, stage: Doc | None, facts: Doc, opt: Doc, env_states:
         if keys.get(xt.STAGE_APPROVAL_KEY) == xt.STAGE_AGENT_BY and stage["stage"] <= 1 + xt._ceiling(
             "stage_approval_max", keys
         ):
-            return action(
+            return _flow_action(
                 "check-approval-policy",
                 "coordinator",
                 f"Bản {observed['sha']} đang chờ. Đối chiếu tiêu chí giai đoạn {stage['stage']}, rồi chạy "
                 f"xt.py stage approve --sha {observed['sha']} --note <bằng chứng>. Lệnh sẽ đọc quyền ở nhánh chính và kiểm đúng ứng viên.",
             )
-        return action(
+        return _flow_action(
             "review-submission",
             "project-owner",
             f"Đối chiếu tiêu chí với bản {observed['sha']}. Duyệt đúng SHA hoặc yêu cầu sửa. Báo cáo offline không xác minh quyền tự duyệt từ remote.",
         )
     if stage["stage"] == 3 and facts["verdict"]["verdict"] == "inactive":
-        if not opt["config_blob_at_head"]:
-            return action(
-                "measure-baseline",
-                "coordinator",
-                "Chọn mục tiêu có số đo và ghi bộ đo perf/trial.json lên nhánh mặc định trước khi chạy /optimize.",
-            )
-        return action(
-            "optimize",
-            "coordinator",
-            "Chạy /optimize với PLAN giai đoạn 3. Dùng xt.py perf trial status để kiểm bộ đo trên đúng commit gốc trước khi chọn phép thử.",
-        )
+        return _stage3_action(facts, opt)
     step = xt.next_step(facts)
     if step["action"] == "signoff-package":
-        return action(
+        return _flow_action(
             "review-release",
             "project-owner",
             "Ảnh chụp nghiệm thu khớp ứng viên. Chạy lại xt.py release-check --json và đối chiếu các mục chờ người trước khi ký.",
@@ -281,7 +350,12 @@ def bind_release_document(base: Path, doc: Any) -> Doc:
         prior = by_id.get(now["id"], {})
         if (prior.get("result"), prior.get("level")) != (now["result"], now["level"]):
             raise ValueError(f"Hàng {now['id']} đã đổi sau khi ghi báo cáo; chạy lại release-check")
-    return {key: doc[key] for key in ("head", "fails", "human", "verdict")}
+    return {
+        **{key: doc[key] for key in ("head", "fails", "human", "verdict")},
+        "reported_tree": tree["result"],
+        "reported_perf": by_id["perf"]["result"],
+        "reported_subject": {key: subject[key] for key in ("head", "content", "digest")},
+    }
 
 
 ESCAPE_WINDOW_DAYS = 14  # cửa sổ quan sát lỗi lọt sau merge (SPEC-slice-ledger §2.4)
@@ -376,6 +450,15 @@ def merged_events(base: Path, history: list[Path]) -> tuple[list[Doc], int, Doc]
     return list(unique.values()), invalid + bad, doc
 
 
+def _append_record(fd: int, line: bytes, size: int) -> None:
+    try:
+        if os.write(fd, line) != len(line):
+            raise OSError("ghi thiếu byte lịch sử")
+    except OSError:
+        os.ftruncate(fd, size)
+        raise
+
+
 def export_slices(base: Path, out: Path) -> Doc:
     """Gộp sổ lát của checkout `base` vào tệp lịch sử `out` (tạo nếu chưa có, chỉ nối thêm, không theo liên kết): sự kiện
     đã có trong `out` không ghi lại; mỗi dòng mới kèm `origin.commit` = HEAD của checkout. Không đọc được HEAD → ValueError."""
@@ -383,17 +466,25 @@ def export_slices(base: Path, out: Path) -> Doc:
     if not commit or not COMMIT_RE.fullmatch(commit):
         raise ValueError("không đọc được commit HEAD của dự án — bản xuất cần nguồn gốc commit")
     events, invalid = read_slices(base)
-    known = {event_key(r["event"]) for r in read_history([out])[0]} if out.is_file() else set()
+    fc = xt._fcntl()
+    if fc is None:
+        raise OSError("không có flock để khóa lịch sử")
     origin = {"commit": commit, "exported_at": xt.now_iso()}
-    fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = os.open(out, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     written = 0
     try:
+        fc.flock(fd, fc.LOCK_EX)
+        known = {event_key(r["event"]) for r in read_history([out])[0]}
+        size = os.fstat(fd).st_size
+        prefix = b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
         for ev in events:
             if (key := event_key(ev)) not in known:
                 known.add(key)
                 rec = {"schema": HISTORY_SCHEMA, "event": ev, "origin": origin}
                 # một lệnh write mỗi dòng trên O_APPEND: hai checkout xuất cùng lúc không xen dòng của nhau
-                os.write(fd, (json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+                line = prefix + (json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+                _append_record(fd, line, size)
+                prefix = b""
                 written += 1
     finally:
         os.close(fd)
@@ -401,7 +492,7 @@ def export_slices(base: Path, out: Path) -> Doc:
 
 
 def _amount(value: Any) -> TypeGuard[float]:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= sys.float_info.max
 
 
 PRICE_OF = {
@@ -422,15 +513,15 @@ def _layer_price(price: Doc, layer: str) -> object:
     return price.get("usd_per_mtok_out") if value is None and layer == "rs" else value
 
 
-def _cost_usd(data: Doc) -> float | None:
+def _cost_usd_exact(data: Doc) -> Fraction | None:
     """`usd` khai thẳng, hoặc token quy đổi bằng giá có nguồn và ngày; thiếu giá của một lớp có token → None (không đoán
     giá, không mượn giá lớp khác); lớp 0 token không cần giá."""
     if _amount(data.get("usd")):
-        return float(data["usd"])
+        return Fraction(str(data["usd"]))
     price, tokens = data.get("price"), data.get("tokens")
     if not (isinstance(price, dict) and isinstance(tokens, dict) and price.get("source") and price.get("as_of")):
         return None
-    total = 0.0
+    total = Fraction()
     for k in ("in", "out", *LAYER_KEYS):
         n = tokens.get(k)
         if k in LAYER_KEYS and n in (None, 0):
@@ -438,8 +529,21 @@ def _cost_usd(data: Doc) -> float | None:
         p = _layer_price(price, k)
         if not (_amount(n) and _amount(p)):
             return None
-        total += float(n) * float(p)
+        total += Fraction(str(n)) * Fraction(str(p))
     return total / 1_000_000
+
+
+def _usd_float(usd: Fraction) -> float:
+    """Giữ biểu diễn float cũ ở ranh giới báo cáo, kể cả tổng quá miền float."""
+    try:
+        return float(usd)
+    except OverflowError:
+        return math.inf
+
+
+def _cost_usd(data: Doc) -> float | None:
+    usd = _cost_usd_exact(data)
+    return None if usd is None else _usd_float(usd)
 
 
 def cost_per_slice(events: list[Doc]) -> tuple[Doc | None, str]:
@@ -519,6 +623,41 @@ def cost_turns(events: list[Doc]) -> Doc:
     return {"total": len(costs), "by_outcome": by_outcome, "partial": sum(d.get("partial") is True for d in costs)}
 
 
+def cost_observations(events: list[Doc]) -> Doc:
+    """Độ phủ khoản đã ghi, không suy tổng lượt hoặc gộp main/subagent khi thiếu nguồn."""
+    payloads: dict[str, dict[str, Doc]] = {}
+    slices: dict[str, set[str]] = {}
+    for ev in events:
+        if ev["kind"] != "cost":
+            continue
+        ref, data = ev["ref"], ev["data"]
+        key = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        payloads.setdefault(ref, {})[key] = data
+        slices.setdefault(ref, set()).add(ev["slice"])
+    observed = [next(iter(rows.values())) for rows in payloads.values() if len(rows) == 1]
+    scope_counts = {"main": 0, "subagent": 0, "unknown": 0}
+    layer_counts = dict.fromkeys(("in", "out", *LAYER_KEYS), 0)
+    for data in observed:
+        scope = data.get("scope")
+        scope_counts[scope if scope in ("main", "subagent") else "unknown"] += 1
+        usage = data.get("tokens")
+        if isinstance(usage, dict):
+            for layer in layer_counts:
+                if _amount(usage.get(layer)):
+                    layer_counts[layer] += 1
+    return {
+        "schema": 1,
+        "recorded_cost_ids": len(payloads),
+        "conflicting_payload_ids": len(payloads) - len(observed),
+        "multi_slice_ids": sum(len(group) > 1 for group in slices.values()),
+        "partial_ids": sum(data.get("partial") is True for data in observed),
+        "scope_counts": scope_counts,
+        "layer_counts": layer_counts,
+        "journey_turns_total": None,
+        "parent_child_overlap_verified": False,
+    }
+
+
 def conflicted_rate(events: list[Doc]) -> tuple[float | None, str]:
     """Tỷ lệ PR từng thấy `mergeable: CONFLICTING` trên số PR có sự kiện `pr`."""
     prs: dict[str, bool] = {}
@@ -561,7 +700,11 @@ def lead_time_hours(events: list[Doc]) -> tuple[Doc | None, str]:
     """{lát: giờ} từ `requirement` đầu tiên tới `deployed` production đầu tiên — theo đồng hồ, không cộng việc song song."""
     first: dict[tuple[str, str], Any] = {}
     for ev in events:
-        kind = f"deployed:{ev['ref']}" if ev["kind"] == "deployed" and ev["ref"] != "production" else ev["kind"]
+        kind = (
+            f"deployed:{ev['ref']}"
+            if ev["kind"] == "deployed" and ev["ref"] not in ("prod", "production")
+            else ev["kind"]
+        )
         at, key = xt._deploy_utc(ev["at"]), (ev["slice"], kind)
         first[key] = at if key not in first or at < first[key] else first[key]
     hours = {
@@ -572,13 +715,14 @@ def lead_time_hours(events: list[Doc]) -> tuple[Doc | None, str]:
     return (hours, "") if hours else (None, "no_events")
 
 
-# Loại có thể vắng ở lát hoàn toàn ổn (không có sự cố, không cần review) — không vào mẫu số `ratio` (D-694).
-OPTIONAL_SLICE_KINDS = ("review", "incident")
+# Loại có thể vắng ở lát hoàn toàn ổn (không có sự cố, không cần review, không tín hiệu tiến triển — T-5506) — không vào
+# mẫu số `ratio` (D-694).
+OPTIONAL_SLICE_KINDS = ("review", "incident", "progress")
 REQUIRED_SLICE_KINDS = tuple(k for k in xt.SLICE_KINDS if k not in OPTIONAL_SLICE_KINDS)
 
 
 def kind_coverage(events: list[Doc]) -> Doc:
-    """{lát: loại sự kiện có, loại thiếu (đủ 9 loại), tỷ lệ loại bắt buộc đã có} — SPEC-slice-ledger §2.4. Lát chưa có dòng
+    """{lát: loại sự kiện có, loại thiếu (đủ 10 loại), tỷ lệ loại bắt buộc đã có} — SPEC-slice-ledger §2.4. Lát chưa có dòng
     hợp lệ nào không hiện (sổ không biết lát đó)."""
     seen: dict[str, set[str]] = {}
     for ev in events:
@@ -613,6 +757,7 @@ def slice_metrics(base: Path, as_of: str, history: list[Path] | None = None) -> 
         "per_slice": kind_coverage(events),
         "history": origin,
         "cost_turns": cost_turns(events),
+        "cost_observations": cost_observations(events),
         "cache_layers": cache_layers(events),
         "cache_hit_denominator": CACHE_HIT_DENOMINATOR,
     }
@@ -713,12 +858,30 @@ def escaped_vs_baseline(events: list[Doc], now: datetime.datetime) -> Measured:
     return recent, round(baseline, 4), ""
 
 
+def _releases(receipts: list[Doc]) -> list[Doc]:
+    """Biên nhận là một lần phát hành: bỏ sự kiện canary (chuyển trạng thái, không có `finished`) và biên nhận cài bản
+    canary (ngay sau là sự kiện `state: canary` cùng bản) — lần thăng cấp hay quay lui của cổng SLO mới tính (AUD-HAR-769)."""
+    after = [*receipts[1:], {}]
+    return [
+        r
+        for r, nxt in zip(receipts, after)
+        if r.get("kind") != "canary"
+        and not (nxt.get("kind") == "canary" and nxt.get("state") == "canary" and nxt.get("subject") == r["subject"])
+    ]
+
+
+def deploy_coverage(events: list[Doc]) -> str:
+    """Dòng phủ của sổ triển khai: biên nhận và sự kiện canary đếm riêng (AUD-HAR-805)."""
+    canary = sum(event.get("kind") == "canary" for event in events)
+    return f"{xt.DEPLOY_LEDGER}: {len(events) - canary} receipt và {canary} sự kiện canary còn giữ"
+
+
 def change_failure(receipts: list[Doc], now: datetime.datetime) -> Measured:
     """`rollback_rate` của production trong 28 ngày so với 56 ngày trước đó, theo `finished` của receipt."""
     recent_lo, base_lo = now - RECENT_DAYS * DAY, now - (RECENT_DAYS + BASELINE_DAYS) * DAY
     prod = [
         (at, r["result"] == "rolled_back")
-        for r in receipts
+        for r in _releases(receipts)
         if r["env"] in PRODUCTION_ENVS and (at := xt._deploy_utc(r["finished"])) is not None
     ]
     recent = [rolled for at, rolled in prod if recent_lo < at <= now]
@@ -754,6 +917,38 @@ def escaped_two_weeks(events: list[Doc], now: datetime.datetime) -> Measured:
     base_lo, base_hi = now - (RECENT_DAYS + BASELINE_DAYS) * DAY, now - RECENT_DAYS * DAY
     baseline = sum(base_lo < at <= base_hi for at in times) / (BASELINE_DAYS / 7)
     return min(weeks), round(baseline, 4), ""
+
+
+INTERVENTIONS = ("manual_rollback", "halted", "halt_failed")  # kết cục canary tính là can thiệp
+
+
+def _canary_outcome(event: Doc) -> str:
+    """Kết cục của một sự kiện canary đã quyết: `halted`/`halt_failed` (kill switch), `manual_rollback` (`deploy rollback`
+    lùi canary), `gate_rollback` (cổng SLO tự lùi) hoặc `promoted`."""
+    state = event["state"]
+    if state != "rolled_back":
+        return str(state)
+    return "manual_rollback" if event.get("reason") == "manual" else "gate_rollback"
+
+
+def deploy_interventions(receipts: list[Doc], now: datetime.datetime) -> Doc:
+    """Can thiệp trên đường canary (SPEC-l4-canary §2.5, §9; T-5258) trong 28 ngày trước `now`, theo `decided` của sự kiện
+    `kind: canary`: kill switch (`halted`, `halt_failed`) và quay lui tay (`reason: manual`) là can thiệp; `by` đếm theo
+    sổ (`human`/`agent`, vắng là `unrecorded` — `deploy rollback` không ghi người bấm). Chỉ để đọc, không vào `eligible`."""
+    lo = now - RECENT_DAYS * DAY
+    states = dict.fromkeys(("promoted", "gate_rollback", "manual_rollback", "halted", "halt_failed"), 0)
+    by = dict.fromkeys(("human", "agent", "unrecorded"), 0)
+    for event in receipts:
+        if event.get("kind") != "canary" or event.get("state") == "canary":
+            continue
+        at = xt._deploy_utc(event.get("decided"))
+        if at is None or not lo < at <= now:
+            continue
+        outcome = _canary_outcome(event)
+        states[outcome] += 1
+        if outcome in INTERVENTIONS:
+            by[event.get("by") or "unrecorded"] += 1
+    return {"window_days": RECENT_DAYS, "interventions": sum(by.values()), "by": by, "states": states}
 
 
 def _fixed(measured: tuple[Any, str], threshold: Any) -> Measured:
@@ -820,6 +1015,7 @@ def autonomy(base: Path, as_of: str, state: Doc, receipts: list[Doc], history: l
         "as_of": as_of,
         "checks": checks,
         "rollback": {"triggered": triggered, "checks": rollback},
+        "deploy_interventions": deploy_interventions(receipts, now),
         "missing": notes
         + [
             f"{c['id']}: {NO_SOURCE_TEXT.get(c['id']) or REASON_TEXT[c['reason']]}"
@@ -836,7 +1032,7 @@ def autonomy_line(doc: Doc) -> str:
     return f"Tự chủ (tư vấn): khai {declared} · đủ bằng chứng cho {doc['eligible']} · thiếu: {missing}"
 
 
-def report(base: Path, args: argparse.Namespace) -> Doc:
+def _flow_inputs(base: Path, args: argparse.Namespace) -> tuple[Doc | None, Doc | None, Doc, Doc | None, Doc, Doc]:
     if not base.is_dir():
         raise ValueError(f"Thư mục dự án không tồn tại: {base}")
     stage = xt.read_stage(base)
@@ -847,12 +1043,60 @@ def report(base: Path, args: argparse.Namespace) -> Doc:
     release = {"release": bound_release(base, args.release)}
     objective = xt.NEXT_STEP_OBJECTIVES[int(bool(stage and stage["stage"] == 2))]
     facts = xt.next_step_facts(base, state or {}, xt.AUDIT_STATUS_DEFAULT, prs, objective, release, offline=True)
+    facts["release_snapshot"] = release["release"]
     current = {k: stage[k] for k in ("cycle", "stage", "status")} if stage else None
     observed = facts["stage"]
     if current != ({k: observed.get(k) for k in ("cycle", "stage", "status")} if observed else None):
         raise ValueError("Sổ giai đoạn đã thay đổi trong lúc đọc; chạy lại")
     opt = optimization(base, facts["head"])
     log = xt.read_deploy_ledger(base)
+    return stage, state, facts, current, opt, log
+
+
+def current_cycle_request(stage: Doc | None) -> Doc | None:
+    """Dấu retry của cycle hiện tại; không phải phê duyệt hoặc quyền điều khiển."""
+    if stage is None:
+        return None
+    for event in reversed(stage["history"]):
+        if event.get("cycle") != stage["cycle"] or event.get("event") != "init":
+            continue
+        if "request_id" not in event:
+            return None
+        return {key: event[key] for key in ("cycle", "request_id", "reason", "expected_revision")}
+    return None
+
+
+def compact_report(base: Path, args: argparse.Namespace) -> Doc:
+    """Ảnh chụp đọc offline; dùng cùng quyết định với report, không dựng báo cáo lịch sử đầy đủ."""
+    stage, _, facts, current, opt, log = _flow_inputs(base, args)
+    audit = facts["audit"]
+    step = next_action(base, stage, facts, opt, log["envs"])
+    if xt.read_stage(base) != stage:
+        raise ValueError("Sổ giai đoạn đã thay đổi trong lúc đọc; chạy lại")
+    return {
+        "schema": 1,
+        "mode": "compact",
+        "observed_at": xt.now_iso(),
+        "head": facts["head"],
+        "stage": current,
+        "stage_revision": xt._stage_revision(stage),
+        "stage_cycle_request": current_cycle_request(stage),
+        "submission": facts["stage"],
+        "user_step": None,  # Chưa có nguồn checkpoint sản phẩm xác thực; không suy từ stage.
+        "product_decision": "unknown",
+        "remote_authority_verified": False,
+        "loop": {k: facts["state"][k] for k in ("rev", "plan", "iterations", "max_iterations", "deadline")},
+        "verdict": facts["verdict"],
+        "open_must": facts["open_must"],
+        "audit_open": audit["open"] if audit["exists"] and not audit["errors"] else None,
+        "audit_present": audit["exists"],
+        "audit_errors": audit["errors"],
+        "next": step,
+    }
+
+
+def report(base: Path, args: argparse.Namespace) -> Doc:
+    stage, state, facts, current, opt, log = _flow_inputs(base, args)
     loops = xt.loop_stats(base, all_loops=True)
     samples = loops["runs"]
     episode = (state or {}).get("episode")
@@ -866,7 +1110,7 @@ def report(base: Path, args: argparse.Namespace) -> Doc:
         for key, item in xt._deferred(state or {}).items()
     }
     resolved = xt._interventions(state or {}, "resolved")
-    stats = xt._deploy_metrics(log)
+    stats = xt._xd("metrics", log)
     for m in stats.values():
         if not m["runs"]:
             m["rollback_rate"] = None
@@ -904,7 +1148,7 @@ def report(base: Path, args: argparse.Namespace) -> Doc:
         ),
         "coverage": {
             "loop": f".autopilot/runs.jsonl: {samples} lượt Gate hợp lệ còn giữ trên checkout",
-            "deploy": f"{xt.DEPLOY_LEDGER}: {len(log['events'])} receipt còn giữ",
+            "deploy": deploy_coverage(log["events"]),
             "approval": "Khoảng từ submit tới quyết định tính theo timestamp có UTC của từng lần trình.",
             "cost": "episode.cost_usd chỉ phản ánh phần chi phí sửa CI được khai; chi phí theo lát đọc từ sổ lát.",
             "integration": "Lead time của PR lấy từ --merged-prs; xung đột, lỗi lọt và lead time lát đọc từ sổ lát.",
@@ -926,6 +1170,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--solo", action="store_true", help="Đội một người: ngưỡng merge làn nhanh của mức L2 là 60")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
+    output.add_argument(
+        "--compact",
+        action="store_true",
+        help="JSON trạng thái gọn để tiếp tục phiên, không dựng báo cáo lịch sử đầy đủ",
+    )
     output.add_argument("--github-summary", action="store_true", help="Markdown tóm tắt ra stdout cho GitHub Actions")
     output.add_argument(
         "--export-slices",
@@ -936,8 +1185,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.export_slices:
         return _export(args.project.resolve(), args.export_slices)
+    if args.compact and (args.merged_prs or args.slice_history or args.solo):
+        parser.error("--compact không nhận --merged-prs, --slice-history hoặc --solo")
     try:
-        out = report(args.project.resolve(), args)
+        out = compact_report(args.project.resolve(), args) if args.compact else report(args.project.resolve(), args)
     except (ValueError, OSError, RecursionError, xt.StageError, xt.DeployError, xt.TrialRefused) as exc:
         message = (
             "Không thể tổng hợp tiến độ; chạy lại với --json để xem lỗi."
@@ -946,7 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(message, file=sys.stderr)
         return 2
-    if args.json:
+    if args.json or args.compact:
         print(json.dumps(out, ensure_ascii=False, allow_nan=False))
     elif args.github_summary:
         print(github_summary(out))

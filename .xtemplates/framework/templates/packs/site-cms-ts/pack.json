@@ -21,6 +21,10 @@
     "SEC-WEB-007",
     "BE-AUTH-013"
   ],
+  "prototype": {
+    "supported": false,
+    "reason": "Site Astro dựng tĩnh (output: \"static\"), không CSDL, không API nghiệp vụ để giả lập: `pnpm dev` đã cho xem đúng site. Tin tức là tệp Markdown trong git qua Decap CMS; đăng nhập quản trị cần proxy OAuth GitHub tự host (`pnpm auth`) với OAUTH_CLIENT_SECRET thật, nên không giả lập trong prototype."
+  },
   "xt_yaml": {
     "dev": "pnpm dev",
     "lint": "pnpm lint",

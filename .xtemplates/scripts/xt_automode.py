@@ -7,13 +7,21 @@ dễ gây hiểu nhầm — `doctor` chỉ cảnh báo, không sửa, không ghi
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 FILES = (".claude/settings.json", ".claude/settings.local.json")
-GUIDE = "framework/templates/RUNBOOK-AUTO-MODE.md"
+GUIDE = "templates/RUNBOOK-AUTO-MODE.md"  # tính từ `framework/` (AUD-HAR-735)
 CODE = "auto-mode"
+
+
+def guide_link(runtime: ModuleType, base: Path) -> str:
+    """Đường tới hướng dẫn tính từ gốc repo: repo khung có `framework/` ở gốc; dự án đích theo `XT_FRAMEWORK_LINK`
+    (mặc định `.xtemplates/framework`) như blueprint (AUD-HAR-735)."""
+    framework_repo = "XT_FRAMEWORK_LINK" not in os.environ and (base / "framework" / GUIDE).is_file()
+    return f"{'framework' if framework_repo else runtime._rel_link(base)}/{GUIDE}"
 
 
 def problems(settings: dict[str, Any]) -> list[str]:
@@ -33,7 +41,7 @@ def doctor(runtime: ModuleType, base: Path) -> list[Any]:
         if found:
             msg = (
                 f"{rel} có {', '.join(found)} — Claude Code không đọc cấu hình bộ phân loại từ settings dự án (vô hiệu)"
-                f"; đặt ở settings người dùng hoặc managed, xem {GUIDE}"
+                f"; đặt ở settings người dùng hoặc managed, xem {guide_link(runtime, base)}"
             )
             out.append(runtime.Finding(CODE, "warn", msg))
     return out

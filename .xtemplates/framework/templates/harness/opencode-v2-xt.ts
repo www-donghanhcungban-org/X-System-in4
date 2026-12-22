@@ -26,12 +26,21 @@ export default Plugin.define({
   id: "xtemplates-guard",
   setup: async (ctx) => {
     const adapter = `${ctx.location.project.directory}/.xtemplates/scripts/xt_adapter.py`
+    // Tool `cd` (cờ `machines`) đổi thư mục của phiên từ bước kế, phiên con thừa kế, và `execute.before` không mang cwd: nhớ
+    // mọi thư mục đã tới (mọi phiên) để adapter xét từng nơi, một nơi bị chặn là chặn (AUD-HAR-1028).
+    const visited = new Set<string>()
+    await ctx.tool.hook("execute.after", (event) => {
+      if (event.tool !== "cd" || event.status !== "completed") return
+      const cwd = (event.result.output as { cwd?: unknown } | undefined)?.cwd
+      if (typeof cwd === "string") visited.add(cwd)
+    })
     await ctx.tool.hook("execute.before", async (event) => {
       const payload = JSON.stringify({
         tool: event.tool,
         args: event.input,
         sessionID: event.sessionID,
         cwd: ctx.location.directory,
+        cwds: [...visited],
       })
       const r = await runAdapter(adapter, payload)
       let out: { decision?: string; reason?: string }

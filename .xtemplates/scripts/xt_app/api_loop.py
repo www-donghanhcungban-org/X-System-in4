@@ -54,7 +54,7 @@ def _loop(ctx: Ctx) -> Tuple[int, Dict[str, Any]]:
         "max_iterations": state.get("max_iterations"),
         "deadline": state.get("deadline"),
         "deferred": _deferred(ctx, state),
-        "checkpoint": state.get("checkpoint"),
+        "checkpoint": ctx.xt.checkpoint_view(state),  # cùng bộ lọc `schema` với `loop status` (AUD-HAR-700)
         "stats": _stats(ctx) if state else None,
     }
 

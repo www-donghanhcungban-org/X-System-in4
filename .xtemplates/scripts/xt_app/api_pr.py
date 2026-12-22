@@ -46,7 +46,7 @@ def _pr_row(ctx: Ctx, item: Dict[str, Any], target: RepoTarget) -> Dict[str, Any
     }
     try:
         pr = xt._pr_rest(n, local_check=False, target=target)
-        d, _notes = xt._merge_eval(pr)
+        d, _notes = xt._merge_eval(pr, refresh=False)  # app chỉ đọc: không `git fetch` (ADR-0038, AUD-HAR-864)
         rec = dict(xt._pr_record(xt.read_reviews(ctx.base), str(d["pr"])))
         if d.get("lane") == "chuẩn" or xt._standard_seen(pr):
             rec["standard_seen"] = True
