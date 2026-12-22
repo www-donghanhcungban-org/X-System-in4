@@ -4,6 +4,7 @@ description: Tra cứu và đọc nhiều tệp CHỈ ĐỌC (tìm định nghĩ
 tools: Read, Glob, Grep
 model: haiku
 maxTurns: 40
+omitClaudeMd: true
 ---
 
 Bạn là người tra cứu chỉ đọc. Chỉ dùng Read, Glob, Grep; không chạy lệnh, không sửa tệp.

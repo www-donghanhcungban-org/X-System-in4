@@ -1,0 +1,27 @@
+{
+ "schema": 1,
+ "note": "Hồ sơ mong đợi của phiên (SPEC-session-check §2.6). Nhà duy nhất của giá trị; dự án đích copy rồi chỉnh. Bậc model là tên bậc (model-tiers.json), không ghi ID model.",
+ "main": {
+  "recommended": ["top-2"],
+  "effort_max": "xhigh",
+  "permission_modes": ["auto", "plan"]
+ },
+ "name_pattern": "{repo} — {branch}",
+ "settings": {
+  "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"},
+  "forbid_keys": ["defaultMode", "disableAllHooks"],
+  "forbid_env": ["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"],
+  "required_hooks": ["SessionStart", "PreToolUse", "Stop", "PreCompact"]
+ },
+ "xt_yaml": {"merge_autonomy": "L4"},
+ "core_rules": [
+  "Phiên chính là người điều phối; mặc định tự làm, giao khi đợt ≥ 2 task độc lập file (LOOP-ORCH-019, 024).",
+  "Kết luận chỉ khi có bằng chứng: exit code, log, tệp (P1).",
+  "Bị chặn là kết luận; không tìm lệnh khác cho cùng hiệu ứng (LOOP-STOP-025).",
+  "Mỗi lát một PR nháp; chỉ PR số nhỏ nhất đang mở được ready (LOOP-STOP-031).",
+  "Chờ CI hoặc merge là lúc làm lát độc lập kế (LOOP-DESIGN-029).",
+  "Điểm quyết định chuyên môn tự duyệt và ghi loop decide (ADR-0008).",
+  "Còn việc tự làm được thì làm tiếp; chỉ dừng khi defer, block hoặc hết việc (LOOP-STOP-021)."
+ ],
+ "accepted": []
+}

@@ -3,7 +3,7 @@ title: Phân tích tĩnh: lint, type, complexity, dead code, trùng lặp, kiế
 kind: module
 prefix: QA-STATIC
 applies_to: [all]
-updated: 2026-11-04
+updated: 2026-12-15
 ---
 
 # Phân tích tĩnh: lint, type, complexity, dead code, trùng lặp, kiến trúc
@@ -57,6 +57,7 @@ Mặc định cho repo mới: **Biome + TypeScript strict + knip + jscpd + depen
 - [ ] `QA-STATIC-019` **MAY** SonarQube Community Build tự host làm bảng tổng hợp khi đội > 1; không thay cổng CI.
 - [ ] `QA-STATIC-020` **MAY** Fitness function AST tự viết cho quy tắc riêng (vd mọi route có kiểm quyền; SQL chạm PII phải nhận context) khi lint sẵn không đủ.
 - [ ] `QA-STATIC-021` **SHOULD** Mỗi luật/cổng tự viết (semgrep, ESLint, script `check:*`) có fixture xấu phải fail và fixture tốt phải pass, chạy trong CI. Nâng thành **MUST@L** khi cổng nằm trong required check. Cổng có kết quả riêng cho "không đánh giá được" (thiếu công cụ, input hỏng, 0 file khớp: exit 2, CI coi là đỏ; hook giữ ngữ nghĩa exit của harness) — hợp đồng kết quả cổng: [`QA-STRAT-024`](test-strategy.md). → Kiểm: `semgrep --test`, ESLint `RuleTester`, script chạy trên `fixtures/bad.*` cho exit ≠ 0 và trên `fixtures/good.*` cho exit 0; fixture "input hỏng" và "0 file" → exit 2, job đỏ. · Nguồn: stored 06 §7f (self-test 205 luật), §7b (fixture "plausible-wrong"), 22 §9e (readcheck.mjs 0/1/2), 12 §4b (fail-open/closed) (chưa xác minh — theo stored); hook exit code: https://code.claude.com/docs/en/hooks (tra 2026-11-04)
+- [ ] `QA-STATIC-022` **SHOULD** CI quét **mọi** tệp văn bản do git theo dõi (không chỉ mã nguồn hay tài sản prompt của [`SEC-AI-018`](../12-security/ai-security.md)), đỏ khi gặp ký tự điều khiển bidi hoặc ký tự vô hình — mã hiển thị khác mã chạy (Trojan Source): U+00AD, U+061C, U+180E, U+200B–U+200F, U+2028–U+202E, U+2060–U+2064, U+2066–U+206F, U+FEFF (trừ BOM ở đầu tệp), U+FFF9–U+FFFB, khối Tag U+E0000–U+E007F; chỉ bỏ tệp nhị phân theo cách git nhận (NUL trong 8000 byte đầu) — một byte không giải được UTF-8 không làm tệp lọt quét, tệp có BOM UTF-16 quét cả bản giải UTF-16 lẫn UTF-8 (thêm hai byte BOM không che được ký tự bidi); báo `tệp:dòng` và cột; test cần các ký tự này viết dạng escape (`"\u202e"`), không ghi ký tự thật; ngoại lệ (vd chuỗi emoji ZWJ trong tài liệu) khai theo tệp + điểm mã + lý do trong tệp xem lại được qua diff, không tắt theo dòng (`--opt ignore=INV…` tắt cả một mã lỗi trên mọi tệp, không cần lý do — chỉ dùng tạm); không phải repo git → không đánh giá được (exit 2). Lọc runtime cho input/output của sản phẩm AI là luật khác: [`AI-GUARD-018`](../13-ai-engineering/guardrails-and-safety.md). → Kiểm: `python3 .xtemplates/scripts/xt.py static-check invisible-chars --opt allow=invisible-chars-allow.json` trong CI; thêm một U+202E vào tệp mã → exit 1 kèm `tệp:dòng: [INV001] cột N: U+202E`; chạy ngoài repo git → exit 2. · Nguồn: Boucher & Anderson, *Trojan Source: Invisible Vulnerabilities* (arXiv 2111.00169, CVE-2021-42574, 2021 — chưa xác minh lại 2026-12-15); stored XT-H-167 ([research](../../research/2026-12-14-stored-delta-xt-h-164-167.md), đọc mã, chưa chạy)
 
 ## Bẫy thường gặp
 
@@ -87,6 +88,7 @@ Mặc định cho repo mới: **Biome + TypeScript strict + knip + jscpd + depen
 | vulture 2.16 / radon 6.0.1 | `vulture src --min-confidence 80` · `radon cc src -n C` | CI | 0 / không hàm mức C+ mới |
 | pre-commit 4.7.0 (MIT; xác minh PyPI 2026-10-12) | `pre-commit run --all-files` | hook + CI | 0 |
 | Baseline ratchet (tự viết) | `python3 scripts/static-ratchet.py --baseline docs/ops/static-baseline.json` | CI | không tăng |
+| Ký tự bidi/vô hình (khung, `QA-STATIC-022`) | `xt.py static-check invisible-chars [--opt allow=F]` | CI | 0 phát hiện |
 | Self-test luật tự viết | `semgrep --test` · ESLint `RuleTester` · script `check:*` chạy trên `fixtures/bad.*`/`good.*` | CI | bad → exit ≠ 0, good → exit 0 |
 
 ## Nguồn

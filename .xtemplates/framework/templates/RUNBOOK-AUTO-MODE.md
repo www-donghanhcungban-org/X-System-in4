@@ -88,8 +88,8 @@ Chỉ bật cho máy riêng chạy autopilot; người ngồi cùng thì để m
 
 ## 5. Dự án không muốn Auto: `disableAutoMode`
 
-Đặt `disableAutoMode: "disable"` ở **bất kỳ** tệp settings (kể cả `.claude/settings.json` của dự án — đây là khoá
-duy nhất ở nhóm Auto mà settings dự án đặt được). Phiên khởi động ở Manual, Auto không còn trong bộ chọn. Khi đó:
+Đặt `disableAutoMode: "disable"` ở **bất kỳ** tệp settings (kể cả `.claude/settings.json` của dự án: khác `autoMode`
+và `defaultMode: auto`, khoá này có hiệu lực ở settings dự án). Phiên khởi động ở Manual, Auto không còn trong bộ chọn. Khi đó:
 
 - Autopilot một phiên cần Auto (`ADR-0009`); dự án này chạy chế độ hỏi hoặc `dontAsk` kèm danh sách cho phép hẹp, và
   Stop hook sẽ cảnh báo phiên ở chế độ hỏi — chấp nhận cảnh báo đó, hoặc không dùng autopilot.

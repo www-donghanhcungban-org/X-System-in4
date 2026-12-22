@@ -101,6 +101,12 @@ jobs:
       - name: Tài sản prompt (injection, ký tự ẩn, lệnh nguy hiểm, bí mật, bỏ hàng rào, gói/URL không ghim) — `xt.py prompt-assets-scan`
         if: hashFiles('prompt-assets-exempt.json') != ''
         run: '"$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py prompt-assets-scan --exempt prompt-assets-exempt.json'
+      # QA-STATIC-022 (Trojan Source): quét MỌI tệp văn bản git theo dõi tìm ký tự bidi/vô hình. Bật bằng cách tạo
+      # `invisible-chars-allow.json` (`[]` hoặc ngoại lệ `{"path": "docs/**", "codepoints": ["U+200D"], "reason": "…"}`;
+      # `path` khớp theo đoạn, `**` phủ thư mục con). Test cần các ký tự này viết dạng escape, không ghi ký tự thật.
+      - name: Ký tự bidi/vô hình trong tệp theo dõi — `xt.py static-check invisible-chars`
+        if: hashFiles('invisible-chars-allow.json') != ''
+        run: '"$XT_FRAMEWORK_PYTHON" .xtemplates/scripts/xt.py static-check invisible-chars --opt allow=invisible-chars-allow.json'
       - name: Tóm tắt vòng đời dự án
         if: ${{ !cancelled() && steps.framework-python.outcome == 'success' && (steps.gate-checks.outcome == 'skipped' || steps.gate-checks.outputs.flow_error == 'true') }}
         env:

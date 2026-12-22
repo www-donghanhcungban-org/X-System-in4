@@ -1,7 +1,7 @@
 ---
 title: Mẫu PROJECT
 kind: template
-updated: 2026-11-26
+updated: 2026-12-17
 ---
 
 # Mẫu PROJECT.md
@@ -104,7 +104,7 @@ Tổng nỗ lực Must / tổng: <x%> (≤ 60%).
 - Ràng buộc cứng: <ngân sách, nền tảng bắt buộc, tích hợp bắt buộc>
 - Hạn thật (có hậu quả ngoài): <ngày — hậu quả> · Hạn mong muốn: <ngày>
 - Duyệt thiết kế: không
-  - Đổi thành `khách` khi hợp đồng đòi khách duyệt bản thiết kế trước khi code UI (`UX-DS-023`; máy chặn task `(ui: yes)` tới khi người ghi duyệt). Dòng trên chỉ ghi một chữ `không` hoặc `khách`; giá trị khác máy coi là `khách`; đã có `docs/autopilot/DESIGN.json` (đã trình) thì máy coi là `khách` bất kể dòng này.
+  - Đổi thành `khách` khi hợp đồng đòi khách duyệt bản thiết kế trước khi code UI (`UX-DS-023`; máy chặn task `(ui: yes)` và `(design: yes)` tới khi người ghi duyệt; task `(design: prototype)` dựng bản đem trình thì chạy trước). Dòng trên chỉ ghi một chữ `không` hoặc `khách`; giá trị khác máy coi là `khách`; đã có `docs/autopilot/DESIGN.json` (đã trình) thì máy coi là `khách` bất kể dòng này.
 
 ## 9. Các bên
 | Vai trò | Tên | Quyết định gì | Kênh | Người thay thế |

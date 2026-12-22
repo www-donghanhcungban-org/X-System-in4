@@ -13,6 +13,11 @@
   },
   "profiles": ["web-app", "api-service"],
   "controls": ["QA-STRAT-024", "OPS-DEPLOY-001", "OPS-DEPLOY-005", "WF-ENV-006", "WF-REL-005", "BASE-GATE-014"],
+  "prototype": {
+    "supported": true,
+    "command": "pnpm prototype",
+    "path": "starter/prototype"
+  },
   "xt_yaml": {
     "dev": "pnpm dev",
     "lint": "pnpm lint",

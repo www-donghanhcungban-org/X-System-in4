@@ -1,7 +1,7 @@
 ---
 title: Vòng lặp tự động (autopilot)
 kind: index
-updated: 2026-12-02
+updated: 2026-12-19
 ---
 
 # 11 — Vòng lặp tự động (autopilot)
@@ -81,7 +81,7 @@ template và `AGENTS.md` chỉ tóm tắt và liên kết, không chép bảng/n
     `review` — năng lực cao hơn người viết ([`LOOP-ORCH-005`](orchestration-and-subagents.md); không kết luận được →
     `<XT> pr reviewed --inconclusive` rồi giao reviewer khác); ghi `<XT> pr reviewed` theo lệnh máy in (đăng lên PR để
     `pr-steward` làm thay — ADR-0027). Cần push thêm → gói sửa vào một commit (máy merge head đã đánh giá — ADR-0036).
-    Luật làn, ngoại lệ cứng, pha build: [`LOOP-STOP-022`](stop-points-and-escalation.md), ADR-0024/0025/0031/0033.
+    Luật làn, ngoại lệ cứng, pha build: [`LOOP-STOP-022`](stop-points-and-escalation.md), ADR-0024/0025/0031/0033. Khi số hiệu PR chia hết cho 5: quét PR mở một lần (fetch, cập nhật main, `gh pr list --state open`), PR mở đi tuần tự qua `pr next`, số nhỏ nhất trước, rồi mới làm tiếp ([`LOOP-STOP-032`](stop-points-and-escalation.md)).
 13. **Stop hook quyết** (`stop-guard.sh` → `<XT> loop hook-stop`): `continue`/`verify` → trả `block` kèm lý do, agent làm
     tiếp (`verify` = task tick mà thiếu/khác bằng chứng, hoặc chưa chạy `<XT> loop verify --all` trên cây cuối —
     [`LOOP-DESIGN-022`](loop-design.md)); `done`/`blocked`/`budget` → cho dừng. Lượt Stop của phiên khác phiên đã gắn
@@ -99,7 +99,7 @@ template và `AGENTS.md` chỉ tóm tắt và liên kết, không chép bảng/n
     smoke: `stage-submit` để trình bản dev, audit tổng thể ở pha hoàn thiện. Lỗi đã biết theo sổ vẫn cần xử lý. Ở dự án khác,
     `audit` → rà delta (lần đầu full), `replan` → gom 🔴/🟠 và MUST vào PLAN kế, giữ ID chờ người. `blocked`/`budget` → báo lý do.
 17. **Pha 3 — hoàn thiện** (`/complete`, ADR-0046; dự án đã `harden` chạy luật này từ bước 12): PR đặt `delivery_phase: harden`
-    → `PLAN-harden-<ngày>.md` từ sổ audit → bước 9–15 hết việc → cổng ký: audit delta + nợ review, FAIL → lặp (ADR-0080) → `<XT> release-check` không NO-GO → người ký
+    → `PLAN-harden-<ngày>.md` từ sổ audit → bước 9–15 hết việc → cổng ký: audit delta + nợ review, FAIL → lặp (ADR-0080) → `<XT> release-check` không NO-GO (kèm ba hàng cổng production `migration_check`/`acceptance`/`rollback` của `xt.yaml`, ADR-0062: ở quy mô M/L hàng chưa khai cần lý do người ký — [`harness-files.md`](harness-files.md)) → người ký
     `GO-NO-GO.md`. Agent chỉ ký khi đã bật `release_signoff: agent` và đủ điều kiện ADR-0074.
 
 ## Lệnh thật

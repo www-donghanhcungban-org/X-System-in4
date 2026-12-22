@@ -1,7 +1,7 @@
 ---
 title: Mẫu tài liệu
 kind: index
-updated: 2026-12-02
+updated: 2026-12-19
 ---
 
 # Mẫu tài liệu
@@ -13,14 +13,21 @@ updated: 2026-12-02
 > `dependabot.yml`, `ci.yml`, `secret-scan.yml`, `pr-title.yml`, `ruleset-main.json`, `xt-upgrade.yml`, `xt-field.yml` là mẫu `.github/` do `install.py --with-github` copy.
 > `--with-github` cài 13 tệp, gồm 5 tệp không có hàng riêng ở bảng dưới ngoài mục này: `.github/rulesets/tags.json` (chặn sửa/xoá tag, không bypass), `.github/rulesets/tags-create.json` (tạo tag, cần App ID phát hành riêng) và `.github/workflows/release-tag.yml` (lấy từ `.github/` của khung), `xt-field.yml`, `xt-upgrade.yml`.
 > PR do workflow mở theo quy ước riêng của workflow (chưa nháp), chưa theo `LOOP-STOP-031`. Điều kiện chạy: `xt-upgrade.yml` cần secret `XT_STEWARD_TOKEN` (thiếu thì job đỏ để CI chạy cho PR nâng bản); `xt-field.yml` cần environment `xt-field-read`, secret `XT_FIELD_READ_TOKEN` và — khi mở PR báo cáo — secret `XT_STEWARD_TOKEN` ([`optimization-loop.md`](../11-autonomous-loop/optimization-loop.md)). Khoá `upgrade_wave`, `upgrade_soak_days` của `xt.yaml` chọn đợt và số ngày chờ khi nâng khung (mặc định ghi chú trong [`xt.yaml`](xt.yaml)); token steward: `RUNBOOK-PR-STEWARD.md` (`docs/ops/` của repo khung).
+> Workflow `.github/` của khung dùng nháy kép (YAML mặc định) và không theo cấu hình Prettier của dự án đích: dự án có `singleQuote: true` hay `prettier --check .` quét `.github/workflows` sẽ đỏ ở các tệp khung cài (đo ở dhcb, 4 tệp, chỉ khác `"…"` ↔ `'…'`, AUD-HAR-1063). Sau `--with-github` chạy `prettier --write` trên các tệp đó, hoặc thêm chúng vào `.prettierignore` kèm lý do.
+> `.xtemplates-new` nằm cạnh tệp gốc, kể cả trong thư mục skill (`.claude/skills/<x>/SKILL.md.xtemplates-new`): test của dự án đích đếm mọi tệp trong thư mục (vd gương `.agents/skills` trùng từng byte) sẽ đỏ tới khi người gộp rồi xoá tệp đó; `doctor` báo ✗ cùng lúc (đo ở dhcb, 5 skill, AUD-HAR-1064, D-901). Gộp trước khi merge PR nâng bản, hoặc loại `*.xtemplates-new` khỏi phép đếm.
+> PR chỉ chạm `.github/workflows/`, `xt.yaml`, hook hay `settings.json` bị chặn `REVIEW_MISSING` dù `merge_review: optional` (lớp tác động tức thì, ADR-0095), và agent không được tự nới cổng để thoát: đã xảy ra ở `stored` (hai PR chỉ thêm bước kiểm vào `lint.yml` và `xt.yaml`, chủ phải merge tay). Hai lối hợp lệ: chạy `reviewer` rồi `xt.py pr reviewed`, hoặc **chủ** commit `immediate_review: off` vào `xt.yaml` ở nhánh đích (chỉ giá trị đã commit ở nhánh đích mới có hiệu lực; PR đặt khoá này vẫn cần một lượt review). Khung đã chọn `off` từ 2026-12-10 (D-780); dự án đích chấp nhận rủi ro tương tự thì thêm dòng đó, tự quyết theo `xt.yaml` mẫu. Cũng ở pha `build`, `doctor` không nhắc bản cài chậm MINOR/PATCH (ADR-0081, chỉ báo khi chậm MAJOR): muốn thấy độ chậm thật chạy `xt.py doctor --drift`; `stored` ở 3.37.0 khi khung đã 3.46.0 mà không bị nhắc vì lý do này.
 
 | File | Dùng cho | Giai đoạn · cổng |
 |---|---|---|
 | [`PROJECT.md`](PROJECT.md) | `PROJECT.md` — vấn đề, người dùng (JTBD), chỉ số thành công có baseline, MVP MoSCoW, "không làm", dữ liệu & pháp lý, giả định, các bên | G0–G2 · cổng G0/G1; `PM-REQ-*`, `PM-PRIO-*` |
 | [`PROPOSAL.md`](PROPOSAL.md) | Chào giá cho khách: đối chiếu yêu cầu, phạm vi, công nghệ ghép thử, tiến độ theo cổng, ước lượng, bàn giao | Trước G0 · `PM-PLAN-019` |
 | [`DESIGN-REVIEW.md`](DESIGN-REVIEW.md) | Bản thiết kế trình khách: link, phiên bản, màn hình × Desktop/Mobile | Cuối G4 · `UX-DS-023`, `stage design-submit` |
+| [`prototype-kit/`](prototype-kit/README.md) | Bộ giả lập biên mạng dùng lại cho prototype Design-First: năm kịch bản `?scenario=`, giả lập ở `fetch` ngoài `src/`, sinh khung bảng hợp đồng, có test | G4–G6 · Design-First §4 |
+| [`DESIGN-MEMORY.md`](DESIGN-MEMORY.md) | Ghi nhớ thiết kế theo dự án: pattern đã duyệt, đã bác, lỗi tái diễn, mỗi hàng có nguồn; không dữ liệu nhạy cảm | G4–G6 · Design-First §9 |
+| [`DESIGN-BASELINE.md`](DESIGN-BASELINE.md) | Prototype chạy được trình người duyệt: cách mở, manifest ảnh, luồng và trạng thái, điều chưa chứng minh | G4–G6 · Design-First (ADR-0168), `stage design-submit` |
 | [`DESIGN-BRIEF.md`](DESIGN-BRIEF.md) | Người dùng, tác vụ, thiết bị, dữ liệu dài/rỗng và tiêu chí thành công | G4 · trước khi dựng phương án |
 | [`DESIGN-OPTIONS.md`](DESIGN-OPTIONS.md) | So sánh 2–3 phương án cho cùng tác vụ và ghi lý do chọn | G4 · trước khi dựng prototype |
+| [`DESIGN-QUALITY-REVIEW.md`](DESIGN-QUALITY-REVIEW.md) | Rubric theo brief, ảnh/luồng/a11y và phạm vi đã kiểm; ghi trong task hoặc tệp riêng khi cần | G4–G7 · hỗ trợ `ui-design`/`ui-verify`, không tạo cổng mới |
 | [`TASK-TRIAL.md`](TASK-TRIAL.md) | Biên bản thử tác vụ với số người hoàn thành, thời gian, lỗi thao tác và trợ giúp | G4–G7 · khi thử với người dùng |
 | [`PLAN.md`](PLAN.md) | `docs/autopilot/PLAN.md` — task `T-NNN` ≤1 ngày có `Gate:` máy kiểm (đúng regex `xt.py`), điểm dừng bắt buộc, ngân sách 4 con số, hạn thật | G4–G6 · `xt.py loop init/status`; `PM-PLAN-*` |
 | [`PROGRESS.md`](PROGRESS.md) | `PROGRESS.md` — ≤ 8 800 ký tự, 4 mục (Đang làm / Tiếp theo / Quyết định / Bàn giao phiên + SHA tổ tiên HEAD) | Mọi phiên · hook SessionStart; `LOOP-HARNESS-004`/`005` |
@@ -43,7 +50,8 @@ updated: 2026-12-02
 | [`PRIVACY-DATA-MAP.md`](PRIVACY-DATA-MAP.md) | `docs/privacy/data-map.yaml` (máy đọc) + `docs/privacy/processors.md` — trường PII, phân loại, mục đích, thời hạn, nơi lưu; bên xử lý + DPA | G3 · `CMP-PRIV-001`, `CMP-VN-015` |
 | [`VULN-SLA.md`](VULN-SLA.md) | `docs/ops/VULN-SLA.md` — nguồn quét, hạn vá theo mức (KEV ngắn nhất), ngoại lệ có chủ + hạn | G5 · `OPS-MAINT-004`, `SEC-SUPPLY-030` |
 | [`API-CONTRACT.md`](API-CONTRACT.md) | `docs/api/API-CONTRACT-<slug>.md` — endpoint, schema, lỗi RFC 9457, versioning (`Deprecation`/`Sunset`), phân trang, idempotency, ví dụ chạy được | G3–G4 · trước khi chia việc; `PM-SPEC-005`, `BE-API-*` |
-| [`ui-gates/`](ui-gates/README.md) | `scripts/verify-render.mjs` của dự án web — cổng đo bản render (axe, tràn ngang 320/280 px, tương phản theo trạng thái) | G6–G7 · `UX-A11Y-028/029` |
+| [`task-context.py`](task-context.py) | Trích mục theo ID hoặc tác vụ từ cả blueprint và backlog, giữ nguyên mức | G4–G7 · trước khi sửa |
+| [`ui-gates/`](ui-gates/README.md) | Bằng chứng native và `scripts/verify-render.mjs` của dự án web — cổng đo bản render (axe, tràn ngang 320/280 px, tương phản theo trạng thái) | G6–G7 · `UX-A11Y-028/029` |
 | [`AGENTS.md`](AGENTS.md) | `AGENTS.md` của dự án đích — luật vận hành cho mọi AI agent (Claude Code, Codex, Gemini CLI, Cursor…); `install.py` copy-if-absent | G5 · dựng nền harness |
 | [`CLAUDE.md`](CLAUDE.md) | `CLAUDE.md` của dự án đích — chỉ import `AGENTS.md` + phần riêng cho Claude Code (hook, skill) | G5 · dựng nền harness |
 | [`PULL-REQUEST.md`](PULL-REQUEST.md) | `.github/pull_request_template.md` của dự án đích — mục tiêu + link, bằng chứng exit code, rủi ro/đường lùi, nhãn `risk:`, migration, phụ thuộc mới, hỗ trợ AI; `install.py --with-github` copy-if-absent | Mọi PR · `WF-GIT-014`, `WF-REVIEW-002` |

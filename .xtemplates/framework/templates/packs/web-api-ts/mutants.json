@@ -22,16 +22,16 @@
       "id": "contract-runtime",
       "why": "server bỏ trường bắt buộc của phản hồi (created_at của POST /v1/notes) — chỉ bộ so schema khi chạy bắt được",
       "file": "src/server.ts",
-      "find": "      .returning([\"id\", \"body\", \"created_at\"])\n      .executeTakeFirstOrThrow(),",
-      "replace": "      .returning([\"id\", \"body\"])\n      .executeTakeFirstOrThrow(),",
+      "find": "      .returning([\"id\", \"body\", \"created_at\"])\n      .executeTakeFirstOrThrow();",
+      "replace": "      .returning([\"id\", \"body\"])\n      .executeTakeFirstOrThrow();",
       "expect_fail": "mọi phản hồi khớp schema đã khai"
     },
     {
       "id": "contract-static",
       "why": "contract bỏ trường bắt buộc của phản hồi so với baseline đã phát hành",
       "file": "contract/openapi.json",
-      "find": "\"Session\": { \"type\": \"object\", \"required\": [\"token\"]",
-      "replace": "\"Session\": { \"type\": \"object\", \"required\": []",
+      "find": "\"Session\": {\n        \"type\": \"object\",\n        \"required\": [\"token\"]",
+      "replace": "\"Session\": {\n        \"type\": \"object\",\n        \"required\": []",
       "expect_fail": "không thay đổi không tương thích so với baseline"
     },
     {
@@ -41,6 +41,22 @@
       "find": "\"NoteInput\": { \"type\": \"object\", \"required\": [\"body\"], \"properties\": { \"body\": { \"type\": \"string\" } } }",
       "replace": "\"NoteInput\": { \"type\": \"object\", \"required\": [\"body\"], \"properties\": { \"body\": { \"type\": \"integer\" } } }",
       "expect_fail": "không thay đổi không tương thích so với baseline"
+    },
+    {
+      "id": "retry-lookup",
+      "why": "tra khoá gửi lại sai cột — lần gửi lại không nhận được ghi chú đã lưu, client không bao giờ xác nhận được",
+      "file": "src/server.ts",
+      "find": "    .where(\"note_requests.request_id\", \"=\", key)\n",
+      "replace": "    .where(\"note_requests.note_id\", \"=\", key)\n",
+      "expect_fail": "gửi lại sau mất phản hồi chỉ tạo một ghi chú đúng phạm vi"
+    },
+    {
+      "id": "retry-cross-user",
+      "why": "tra khoá gửi lại không lọc người gửi — người khác cùng tenant gửi trùng khoá nhận ghi chú của người trước",
+      "file": "src/server.ts",
+      "find": "    .where(\"note_requests.user_id\", \"=\", who.userId)\n",
+      "replace": "",
+      "expect_fail": "gửi lại sau mất phản hồi chỉ tạo một ghi chú đúng phạm vi"
     }
   ]
 }

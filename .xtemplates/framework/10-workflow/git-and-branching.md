@@ -3,7 +3,7 @@ title: Git, nhánh, commit, PR nhỏ, lịch sử sạch
 kind: module
 prefix: WF-GIT
 applies_to: [all]
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # Git, nhánh, commit, PR nhỏ, lịch sử sạch
@@ -58,6 +58,7 @@ updated: 2026-11-19
 - [ ] `WF-GIT-018` **MAY** Merge queue khi > ~10 PR/ngày vào một nhánh; CI phải lắng nghe `merge_group`. → Kiểm: workflow có trigger `merge_group`; ruleset `merge_queue`. · Nguồn: GitHub Merge queue
 - [ ] `WF-GIT-019` **MAY** Stacked PR (chuỗi PR nhỏ phụ thuộc) cho thay đổi lớn; mỗi PR vẫn qua cổng và merge FIFO. → Kiểm: PR base trỏ nhánh trước; sau merge rebase lên `main`.
 - [ ] `WF-GIT-020` **MAY** Worktree riêng cho mỗi task khi chạy nhiều agent song song; nhánh A (một remote branch cho việc lớn) là mặc định, nhánh B chỉ khi song song thật không chồng path. → Kiểm: hướng dẫn trong [`../11-autonomous-loop/orchestration-and-subagents.md`](../11-autonomous-loop/orchestration-and-subagents.md). · Nguồn: catalog 23 §4.5
+- [ ] `WF-GIT-021` **SHOULD** Hai kỷ luật quanh đẩy/PR: (i) **ngay trước** `gh pr create` và `gh pr ready` chạy `git fetch origin`, gộp hoặc rebase nhánh **chưa đẩy** lên nhánh đích rồi chạy lại phần kiểm cần (nhánh đã đẩy: không rebase/force-push, `WF-GIT-009`); tệp hay xung đột (`CHANGELOG.md`) thì gỡ marker bằng đọc và sửa từng dòng, không `sed` theo số dòng (số dòng lệch sau khi gộp, xoá nhầm nội dung); (ii) **sau cổng commit đỏ** index có thể bị bỏ stage: `git add` lại **mọi** tệp của lát cho tới khi `git diff --quiet -- <tệp của lát>` exit 0 (không còn thay đổi chưa stage trên tệp của lát, gồm cả ` M`/`MM`/`AM`; `git diff --quiet` trần đỏ oan khi cây có sửa ngoài lát) và `git status --short` không còn dòng `??` thuộc lát, và sau commit chạy `git show --stat --format="%h %s" HEAD`, so danh sách tệp với dự định **trước** `git push` (commit thiếu tệp từng lọt lên PR). Quét PR đang mở khi số hiệu PR chia hết cho 5: [`LOOP-STOP-032`](../11-autonomous-loop/stop-points-and-escalation.md). → Kiểm: chưa có máy kiểm chung (kỷ luật; CI bắt hậu quả: `merge-check` báo nhánh lệch/xung đột, `git diff --stat origin/<đích>...HEAD` đối chiếu với dự định); tự rà: `git diff --quiet -- <tệp của lát>` exit 0 và không còn `??` thuộc lát trước commit lại, `git show --stat HEAD` khớp tệp dự định. · Nguồn: bài học vận hành đã gặp 2026-12 (commit thiếu tệp sau cổng đỏ; xung đột CHANGELOG khi gộp)
 
 ## Bẫy thường gặp
 

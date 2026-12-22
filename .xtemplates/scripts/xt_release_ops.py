@@ -23,6 +23,7 @@ class Core(ops_setup.Core, Protocol):
     COMMIT_SHA_RE: re.Pattern[str]
     GO_NO_GO_DIRS: tuple[str, ...]
     RELEASE_AGENT_NAME: str
+    RELEASE_SCHEMAS: tuple[int, ...]
     RELEASE_SIGN_BLUEPRINT: str
     RELEASE_SIGN_STATUS: str
     _parse_plan_lines: Callable[[list[str]], list[Doc]]
@@ -189,13 +190,18 @@ def approved_for_tag(core: Core, base: Path, main: Path, target: str) -> bool:
     return True
 
 
-def release_report(base: Path, path: str | None, candidate: Doc) -> bool:
+def release_report(base: Path, path: str | None, candidate: Doc, schemas: tuple[int, ...] = ()) -> bool:
+    """Báo cáo `release-check --json` đọc lại từ tệp: chỉ nhận schema nơi gọi khai (`schemas`, vắng = không nhận gì —
+    T-5416, DE-I05), rồi mới đối chiếu với checkout và subject của ứng viên."""
     if not path:
         return False
+    from xt_evidence import release_doc_problem
     from xt_flow import bind_release_document
 
     try:
         doc = evidence_file(path)
+        if release_doc_problem(doc, schemas):
+            return False
         bound = bind_release_document(base, doc)
     except (OSError, ValueError):
         return False
@@ -290,7 +296,7 @@ def rehearsal(core: Core, base: Path, args: argparse.Namespace) -> Doc:
     ready["clean_checkout"] = tree["result"] == "PASS"
     relation = origin.get(f"compare/{head}...{origin.sha}") if origin.sha else None
     ready["ancestor"] = isinstance(relation, dict) and relation.get("status") in {"ahead", "identical"}
-    ready["release_report"] = release_report(base, args.release, candidate)
+    ready["release_report"] = release_report(base, args.release, candidate, core.RELEASE_SCHEMAS)
     ready["protected_signoff"] = protected_signoff(core, base, origin, candidate)
     all_ready = all(ready.values())
     return {
@@ -351,7 +357,9 @@ def confirmed_after(core: Core, base: Path, env: str, digest: str) -> dt.datetim
     slot = ledger["envs"].get(env, {})
     if slot.get("unknown") is not False or (slot.get("current") or {}).get("served_digest") != digest:
         raise ValueError
-    event: Doc = next((item for item in reversed(ledger["events"]) if item["env"] == env), {})
+    # Sự kiện `kind: canary` (SPEC-l4-canary §2.6) là chuyển trạng thái, không phải biên nhận chạy deploy.
+    receipts = (item for item in reversed(ledger["events"]) if item.get("kind") != "canary")
+    event: Doc = next((item for item in receipts if item["env"] == env), {})
     when = core._deploy_utc(event.get("finished"))
     if event.get("result") not in {"deployed", "rolled_back"} or event.get("served_digest") != digest or not when:
         raise ValueError

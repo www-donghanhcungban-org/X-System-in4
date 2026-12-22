@@ -18,5 +18,7 @@ Quy tắc:
 7. Không ghi tên model/phiên AI vào code hay tài liệu.
 8. Ghi log và đọc log là hai lệnh Bash riêng; nội dung dài ghi bằng `Write` rồi chạy tệp đã ghi (guard chặn lệnh vừa ghi vừa đọc cùng một tệp).
 9. Lệnh chờ hoặc chạy dài chia thành các lượt ≤ 4 phút (TTL cache subagent 5 phút), không để một lệnh chạy quá lâu.
+10. Không đọc lại tệp chưa đổi trong cùng lượt: đọc lại chỉ khi phân trang (đoạn khác), tệp đã đổi hoặc nội dung đã bị nén khỏi ngữ cảnh. Tệp lớn: `Grep -n` trước rồi `Read` đúng đoạn (`offset`/`limit`). Sau `Edit` không đọc lại cả tệp để xác nhận; chỉ đọc đoạn quanh chỗ sửa khi cần.
+11. Output dài (> 40 dòng, LOOP-CTX-004): ghi ra tệp log cục bộ ngoài repo, lấy phần cần bằng `grep -n`/`tail` ở lệnh riêng; báo cáo ghi exit code, số dòng log, số dòng không đưa vào báo cáo, đường dẫn log và lệnh lấy phần cần. Cổng commit đỏ đã tự cắt và ghi `xt-commit-gate.log` trong thư mục git: đọc log đó, không chạy lại cổng chỉ để xem output.
 
 Báo cáo (≤ 20 dòng): file đã sửa · lệnh đã chạy + exit code · test thêm · điều ngoài phạm vi phát hiện · câu hỏi mở (nếu có).

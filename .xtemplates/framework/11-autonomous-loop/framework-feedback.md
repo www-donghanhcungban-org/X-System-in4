@@ -3,7 +3,7 @@ title: Phản hồi về khung từ dự án đích
 kind: module
 prefix: LOOP-FB
 applies_to: [all]
-updated: 2026-11-02
+updated: 2026-12-13
 ---
 
 # Phản hồi về khung từ dự án đích
@@ -53,6 +53,7 @@ người duyệt → PR sửa khung theo từng nhóm đủ ngưỡng. Người 
 - [ ] `LOOP-FB-003` **MUST** Phản hồi không chứa bí mật, dữ liệu người dùng, tên khách hàng hay mã nguồn của dự án — chỉ triệu chứng, bước tái hiện tối thiểu, cách khắc phục; ghi qua `xt.py feedback` (gộp một dòng, `redact`) và người xem lại trước commit. → Kiểm: `gitleaks detect` sạch trên `docs/xtemplates-feedback/`; review PR có mục này. · Nguồn: ADR-0010, `CMP-VN-004`
 - [ ] `LOOP-FB-004` **SHOULD** Dự án đích muốn khung kéo phản hồi về thì đăng ký repo (`owner/repo`) trong `docs/ops/TARGETS.md` của repo khung, hoặc báo tay qua issue template "Phản hồi từ dự án đích". → Kiểm: repo có trong `TARGETS.md` hoặc có issue nhãn `feedback`. · Nguồn: ADR-0010
 - [ ] `LOOP-FB-005` **SHOULD** Routine hằng tuần đọc `.xtemplates/VERSION` (nhãn `<VERSION> (<git sha>)`) của mỗi đích trong `docs/ops/TARGETS.md` và ghi vào REPORT bảng **"đích × bản khung × số tuần chậm"** (so với bản khung hiện hành); đích chậm hơn 1 minor hoặc quá 4 tuần thì nêu rõ trong REPORT kèm đề xuất chạy lại `install.py`. Không cần đổi mã `xt.py`. → Kiểm: `docs/ops/feedback/REPORT-<ngày>.md` có bảng này, mỗi repo trong `TARGETS.md` một dòng. · Nguồn: `www-donghanhcungban-org/stored` 23 §4.2, §8 (X-Scanner adopt trước #287 nên thiếu `auto-complete-guard.sh`: drift khung ↔ đích; đọc 2026-10-16)
+- [ ] `LOOP-FB-006` **SHOULD** Repo khung: mỗi lỗi 🔴/🟠 đã sửa của sổ audit được áp dụng phản hồi bằng một khối enforcement ghi triệu chứng, nguyên nhân, lớp chịu trách nhiệm (`static-check`, `hook`, `merge`, `ci`, `loop`), regression, đối chứng (ca hợp lệ không bị chặn oan), cách gỡ bản sửa và bằng chứng (lệnh + exit); mọi trường qua `redact` trước khi lưu. Regression và đối chứng chạy thật và xanh; gỡ bản sửa thì regression đỏ do assertion còn đối chứng vẫn xanh. → Kiểm: `xt.py feedback enforce` (cấu trúc, hàng sổ, ID test, che dữ liệu) rồi `feedback enforce run` và `feedback enforce revert` đều exit 0; ≥ 5 khối thuộc ≥ 4 lớp. · Nguồn: T-5422 (SPEC-deterministic-engineering DE-I12), `LOOP-FB-003`
 
 ## Bẫy thường gặp
 
@@ -72,6 +73,7 @@ người duyệt → PR sửa khung theo từng nhóm đủ ngưỡng. Người 
 | Ghi phản hồi | `xt.py feedback add --kind … --id … --symptom … --fix …` | Agent/người khi sửa lỗi do khung | exit 2 khi thiếu triệu chứng/cách sửa hoặc loại lạ |
 | Gom tín hiệu máy | `xt.py feedback collect [--blueprint BLUEPRINT.md]` | Trước `/handover`, cuối autopilot | không tạo trùng (khoá `Nguồn: collect:…`) |
 | Gộp ở repo khung | `xt.py feedback aggregate --from <dự-án>=<gốc repo> … [--json]` | Routine hằng tuần của repo khung | ✅ khi ≥ 2 dự án hoặc có tái hiện |
+| Enforcement lỗi đã sửa | `xt.py feedback enforce [MODE] [--only ENF-NNN] [--json]` (MODE: `check` mặc định, `run`, `revert`) | Repo khung, khi đóng sổ audit | exit 1 khi thiếu trường, hàng sổ không phải 🔴/🟠 `đã sửa`, test không có/bị skip, chưa che dữ liệu, regression hay đối chứng đỏ, regression xanh khi gỡ sửa |
 | Quét bí mật | `gitleaks detect` | CI của dự án đích và repo khung | 0 phát hiện |
 | Drift bản khung | Routine đọc `.xtemplates/VERSION` từng đích trong `docs/ops/TARGETS.md` (không cần mã mới) | Routine hằng tuần của repo khung | Chậm > 1 minor hoặc > 4 tuần = nêu trong REPORT |
 
@@ -79,4 +81,5 @@ người duyệt → PR sửa khung theo từng nhóm đủ ngưỡng. Người 
 
 - ADR-0010 (`docs/adr/0010-feedback-from-target-projects.md` của repo khung; <https://github.com/www-donghanhcungban-org/X-Templates/blob/main/docs/adr/0010-feedback-from-target-projects.md>) — chủ repo yêu cầu 2026-10-15; xác minh 2026-10-23.
 - `scripts/xt.py` (`feedback_entries`, `write_feedback`, `feedback_aggregate`, `redact`, `redact_feedback` — che cả tên người dùng trong đường dẫn home) và `tests/test_xt_cli.py` `FeedbackTest` — đọc 2026-10-15.
+- `scripts/xt_eng/feedback_enforcement.py` (`parse_report`, `check_report`, `run_green`, `run_revert`) và `tests/test_feedback_enforcement.py` — T-5422, đọc 2026-12-13.
 - Catalog `www-donghanhcungban-org/stored` 23 §4.2, §8 (X-Scanner: adoption pin SHA; thiếu `auto-complete-guard.sh` do adopt trước #287 — drift khung ↔ đích) — đọc 2026-10-16.

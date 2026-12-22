@@ -146,6 +146,18 @@
           { "type": "command", "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-guard.sh\"", "timeout": 30 }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/subagent-start.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
-  }
+  },
+  "autoCompactWindow": 500000
 }
